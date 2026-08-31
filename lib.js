@@ -1,0 +1,91 @@
+'use strict';
+const { db } = require('./db.js');
+
+const get = (k) => (db.prepare('SELECT value FROM settings WHERE key=?').get(k) || {}).value;
+const setSetting = (k, v) => db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v));
+const allSettings = () => Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map((r) => [r.key, r.value]));
+
+function audit(actor, action, targetType, targetId, detail) {
+  db.prepare(`INSERT INTO audit_log (actor_id,actor_name,action,target_type,target_id,detail)
+              VALUES (?,?,?,?,?,?)`)
+    .run(actor ? actor.id : null, actor ? actor.name : 'system', action, targetType || '', String(targetId ?? ''), detail || '');
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+const nowTime = () => {
+  const d = new Date();
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+const thisMonth = () => today().slice(0, 7);
+
+function shiftMonth(ym, delta) {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+}
+function toMinutes(hhmm) {
+  if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm)) return null;
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+function diffMinutes(start, end) {
+  const a = toMinutes(start), b = toMinutes(end);
+  if (a === null || b === null) return 0;
+  return Math.max(0, b - a);
+}
+function eachDate(start, end) {
+  const out = [];
+  const d = new Date(start + 'T00:00:00');
+  const last = new Date(end + 'T00:00:00');
+  while (d <= last && out.length < 400) {
+    out.push(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+    d.setDate(d.getDate() + 1);
+  }
+  return out;
+}
+
+/** 연차 사용일수 계산: 근무요일만 카운트, 반차 0.5일, 시간차는 시간/일근무시간 */
+function calcLeaveDays({ type, start_date, end_date, hours }, workDays) {
+  if (type === 'half_am' || type === 'half_pm') return 0.5;
+  if (type === 'hourly') {
+    const per = Number(get('annual_hours_per_day') || 8);
+    return Math.round((Number(hours || 0) / per) * 100) / 100;
+  }
+  const days = new Set(String(workDays || get('work_days')).split(',').map((s) => Number(s.trim())));
+  return eachDate(start_date, end_date).filter((ds) => {
+    const wd = new Date(ds + 'T00:00:00').getDay(); // 0=일
+    return days.has(wd === 0 ? 7 : wd);
+  }).length;
+}
+
+function leaveSummary(userId) {
+  const u = db.prepare('SELECT annual_total FROM users WHERE id=?').get(userId);
+  const used = db.prepare(`SELECT COALESCE(SUM(days),0) AS d FROM leave_requests
+                           WHERE user_id=? AND status='approved'`).get(userId).d;
+  const pending = db.prepare(`SELECT COALESCE(SUM(days),0) AS d FROM leave_requests
+                              WHERE user_id=? AND status='pending'`).get(userId).d;
+  const total = u ? u.annual_total : 0;
+  return {
+    total,
+    used: Math.round(used * 100) / 100,
+    pending: Math.round(pending * 100) / 100,
+    remain: Math.round((total - used) * 100) / 100,
+  };
+}
+
+/** 지각 분 계산 (유예시간 반영) */
+function calcLate(scheduledIn, actualIn) {
+  const grace = Number(get('late_grace_minutes') || 0);
+  const s = toMinutes(scheduledIn), a = toMinutes(actualIn);
+  if (s === null || a === null) return 0;
+  return Math.max(0, a - s - grace);
+}
+
+module.exports = {
+  get, setSetting, allSettings, audit, today, nowTime, thisMonth, shiftMonth,
+  toMinutes, diffMinutes, eachDate, calcLeaveDays, leaveSummary, calcLate, pad,
+};

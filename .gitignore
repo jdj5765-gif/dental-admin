@@ -1,0 +1,13 @@
+# 실제 운영 데이터 (비밀번호 해시 포함) — 절대 커밋하지 않습니다
+data.db
+data.db-wal
+data.db-shm
+
+# 로그
+server.log
+*.log
+
+node_modules/
+
+# OMC 운영 아티팩트
+.omc/

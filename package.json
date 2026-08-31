@@ -1,0 +1,14 @@
+{
+  "name": "dental-admin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "치과 내부 관리페이지 (인사관리 + 환자 운영지표) 1차 버전",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node seed-demo.js",
+    "clear": "node clear-demo.js",
+    "reset": "node -e \"require('fs').rmSync('data.db',{force:true});require('fs').rmSync('data.db-wal',{force:true});require('fs').rmSync('data.db-shm',{force:true});console.log('초기화 완료')\""
+  },
+  "engines": { "node": ">=22.5" }
+}
