@@ -1,0 +1,6 @@
+# Replace 192.168.0.100 with the clinic PC's fixed LAN IP.
+# Start the Node server with HOST=127.0.0.1 and PORT=3300.
+https://192.168.0.100 {
+	tls internal
+	reverse_proxy 127.0.0.1:3300
+}

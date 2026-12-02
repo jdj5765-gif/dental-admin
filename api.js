@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
+const QRCode = require('qrcode');
 const { db, hashPassword, verifyPassword } = require('./db.js');
 const L = require('./lib.js');
 
@@ -11,6 +12,7 @@ const denied = () => { throw new HttpError(403, '권한이 없습니다.'); };
 
 const isManagerUp = (u) => u.role === 'owner' || u.role === 'manager';
 const isOwner = (u) => u.role === 'owner';
+const canViewAll = (u) => isManagerUp(u) || u.role === 'director';
 const canApprove = (u) =>
   L.get('approver_role') === 'owner_manager' ? isManagerUp(u) : isOwner(u);
 
@@ -20,8 +22,14 @@ const USER_COLS = `id, username, name, role, position, hire_date, status,
 /* ---------------------------------- 인증 ---------------------------------- */
 
 function login(body) {
-  const u = db.prepare('SELECT * FROM users WHERE username=?').get(String(body.username || '').trim());
-  if (!u) throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
+  const username = String(body.username || '').trim();
+  const u = db.prepare('SELECT * FROM users WHERE username=?').get(username);
+  if (!u) {
+    const pending = db.prepare('SELECT pw_salt,pw_hash FROM signup_requests WHERE username=?').get(username);
+    if (pending && verifyPassword(String(body.password || ''), pending.pw_salt, pending.pw_hash))
+      throw new HttpError(403, '가입 승인 대기 중입니다. 대표원장 또는 실장 승인 후 로그인해 주세요.');
+    throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
+  }
   if (!verifyPassword(String(body.password || ''), u.pw_salt, u.pw_hash))
     throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
   if (u.status === 'resigned') throw new HttpError(403, '퇴사 처리된 계정입니다.');
@@ -51,7 +59,8 @@ function userFromToken(token) {
   if (!token) return null;
   const s = db.prepare('SELECT * FROM sessions WHERE token=?').get(token);
   if (!s || new Date(s.expires_at) < new Date()) return null;
-  return db.prepare('SELECT * FROM users WHERE id=?').get(s.user_id) || null;
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(s.user_id);
+  return user && user.status !== 'resigned' ? user : null;
 }
 
 /* --------------------------------- 대시보드 -------------------------------- */
@@ -75,7 +84,7 @@ function monthSum(month) {
 function dashboard(user, q) {
   const month = q.month || L.thisMonth();
   const prev = L.shiftMonth(month, -1);
-  const staffOnly = !isManagerUp(user);
+  const staffOnly = !canViewAll(user);
 
   const trend = [];
   for (let i = 5; i >= 0; i--) {
@@ -125,7 +134,7 @@ function dashboard(user, q) {
 /* --------------------------------- 직원 관리 -------------------------------- */
 
 function listStaff(user, q) {
-  const rows = isManagerUp(user)
+  const rows = canViewAll(user)
     ? db.prepare(`SELECT ${USER_COLS} FROM users ${q.all === '1' ? '' : "WHERE status!='resigned'"} ORDER BY role, name`).all()
     : db.prepare(`SELECT ${USER_COLS} FROM users WHERE id=?`).all(user.id);
   return rows.map((r) => ({ ...r, leave: L.leaveSummary(r.id) }));
@@ -133,19 +142,234 @@ function listStaff(user, q) {
 
 function createStaff(user, b) {
   if (!isManagerUp(user)) denied();
-  if ((b.role || 'staff') === 'owner' && !isOwner(user)) bad('원장 권한 계정은 원장만 만들 수 있습니다.');
+  const role = String(b.role || 'staff');
+  if (!['owner', 'director', 'manager', 'staff'].includes(role)) bad('올바른 권한을 선택하세요.');
+  if (role !== 'staff' && !isOwner(user)) denied();
   if (!b.username || !b.name || !b.hire_date) bad('아이디, 이름, 입사일은 필수입니다.');
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(b.username)) bad('아이디는 영문·숫자·밑줄 3~20자로 입력하세요.');
-  if (db.prepare('SELECT 1 FROM users WHERE username=?').get(b.username)) bad('이미 사용 중인 아이디입니다.');
+  if (db.prepare('SELECT 1 FROM users WHERE username=?').get(b.username) ||
+      db.prepare('SELECT 1 FROM signup_requests WHERE username=?').get(b.username))
+    bad('이미 사용 중인 아이디입니다.');
   const { salt, hash } = hashPassword(String(b.password || '1234'));
   const r = db.prepare(`INSERT INTO users
     (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-    b.username, b.name, b.role || 'staff', b.position || '', b.hire_date, b.status || 'active',
+    b.username, b.name, role, b.position || '', b.hire_date, b.status || 'active',
     b.work_start || L.get('work_start'), b.work_end || L.get('work_end'),
     b.work_days || L.get('work_days'), Number(b.annual_total ?? L.get('annual_default')), salt, hash);
-  L.audit(user, 'staff.create', 'user', r.lastInsertRowid, `${b.name} (${b.role || 'staff'})`);
+  issueBadge(Number(r.lastInsertRowid));
+  L.audit(user, 'staff.create', 'user', r.lastInsertRowid, `${b.name} (${role})`);
   return { id: Number(r.lastInsertRowid) };
+}
+
+function validHireDate(value) {
+  const date = String(value || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) bad('입사일을 YYYY-MM-DD 형식으로 입력하세요.');
+  const parsed = new Date(`${date}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date)
+    bad('올바른 입사일을 입력하세요.');
+  return date;
+}
+
+function registerSignup(input) {
+  const b = input && typeof input === 'object' ? input : {};
+  const username = String(b.username || '').trim();
+  const name = String(b.name || '').trim();
+  const password = String(b.password || '');
+  if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) bad('아이디는 영문·숫자·밑줄 3~20자로 입력하세요.');
+  if (name.length < 2 || name.length > 50 || /[\x00-\x1f\x7f]/.test(name))
+    bad('이름은 2~50자로 입력하세요.');
+  if (password.length < 8 || password.length > 128) bad('비밀번호는 8~128자로 입력하세요.');
+  if (db.prepare('SELECT 1 FROM users WHERE username=?').get(username) ||
+      db.prepare('SELECT 1 FROM signup_requests WHERE username=?').get(username))
+    bad('이미 사용 중이거나 승인 대기 중인 아이디입니다.');
+  if (db.prepare('SELECT COUNT(*) AS count FROM signup_requests').get().count >= 100)
+    throw new HttpError(429, '가입 신청이 많습니다. 대표원장 또는 실장에게 문의해 주세요.');
+  const { salt, hash } = hashPassword(password);
+  db.prepare('INSERT INTO signup_requests (username,name,pw_salt,pw_hash) VALUES (?,?,?,?)')
+    .run(username, name, salt, hash);
+  L.audit(null, 'staff.signup', 'signup_request', username, `${name} 가입 신청`);
+  return { ok: true };
+}
+
+function listSignupRequests(user) {
+  if (!isManagerUp(user)) denied();
+  return db.prepare('SELECT id,username,name,created_at FROM signup_requests ORDER BY created_at,id').all();
+}
+
+function approveSignup(user, id, input) {
+  if (!isManagerUp(user)) denied();
+  const b = input && typeof input === 'object' ? input : {};
+  const hireDate = validHireDate(b.hire_date);
+  const position = String(b.position || '').trim();
+  if (position.length > 80 || /[\x00-\x1f\x7f]/.test(position)) bad('직책은 80자 이내로 입력하세요.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const request = db.prepare('SELECT * FROM signup_requests WHERE id=?').get(id);
+    if (!request) throw new HttpError(404, '가입 신청을 찾을 수 없습니다.');
+    if (db.prepare('SELECT 1 FROM users WHERE username=?').get(request.username))
+      bad('이미 사용 중인 아이디입니다.');
+    const result = db.prepare(`INSERT INTO users
+      (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
+      VALUES (?,?,'staff',? ,?,'active',?,?,?,?,?,?)`).run(
+      request.username, request.name, position, hireDate,
+      L.get('work_start'), L.get('work_end'), L.get('work_days'), Number(L.get('annual_default')),
+      request.pw_salt, request.pw_hash);
+    const userId = Number(result.lastInsertRowid);
+    issueBadge(userId);
+    db.prepare('DELETE FROM signup_requests WHERE id=?').run(id);
+    L.audit(user, 'staff.signup-approve', 'user', userId, `${request.name} 가입 승인`);
+    db.exec('COMMIT');
+    return { id: userId };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function rejectSignup(user, id) {
+  if (!isManagerUp(user)) denied();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const request = db.prepare('SELECT username,name FROM signup_requests WHERE id=?').get(id);
+    if (!request) throw new HttpError(404, '가입 신청을 찾을 수 없습니다.');
+    db.prepare('DELETE FROM signup_requests WHERE id=?').run(id);
+    L.audit(user, 'staff.signup-reject', 'signup_request', id, `${request.name} 가입 거절`);
+    db.exec('COMMIT');
+    return { ok: true };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+/* ---------------------------- QR 배지 · 스캐너 ---------------------------- */
+
+function issueBadge(userId) {
+  // QR에는 계정 ID나 로그인 자격 증명 대신 출퇴근 전용 난수를 담는다.
+  const token = `DBA1.${crypto.randomBytes(32).toString('base64url')}`;
+  const issuedAt = new Date().toISOString();
+  db.prepare(`INSERT INTO attendance_badges (user_id,token,issued_at) VALUES (?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET token=excluded.token, issued_at=excluded.issued_at`)
+    .run(userId, token, issuedAt);
+  return { token, issued_at: issuedAt };
+}
+
+function badgeTarget(user, id) {
+  const target = db.prepare('SELECT id,name FROM users WHERE id=?').get(id);
+  if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
+  if (!isManagerUp(user) && user.id !== id) denied();
+  return target;
+}
+
+async function getBadge(user, id) {
+  const target = badgeTarget(user, id);
+  let badge = db.prepare('SELECT token,issued_at FROM attendance_badges WHERE user_id=?').get(id);
+  if (!badge) {
+    badge = issueBadge(id);
+    L.audit(user, 'badge.issue', 'user', id, `${target.name} 출퇴근 QR 발급`);
+  }
+  return {
+    svg: await QRCode.toString(badge.token, { type: 'svg', width: 256, margin: 2 }),
+    issued_at: badge.issued_at,
+  };
+}
+
+async function rotateBadge(user, id) {
+  const target = badgeTarget(user, id);
+  issueBadge(id);
+  L.audit(user, 'badge.rotate', 'user', id, `${target.name} 출퇴근 QR 재발급`);
+  return getBadge(user, id);
+}
+
+const scannerHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
+const localStamp = (now = new Date()) => ({
+  date: `${now.getFullYear()}-${L.pad(now.getMonth() + 1)}-${L.pad(now.getDate())}`,
+  time: `${L.pad(now.getHours())}:${L.pad(now.getMinutes())}`,
+});
+
+function createScannerSession(user) {
+  if (!isManagerUp(user)) denied();
+  const token = crypto.randomBytes(32).toString('base64url');
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 30 * 24 * 3600 * 1000).toISOString();
+  db.prepare(`INSERT INTO scanner_sessions (token_hash,created_by,created_at,expires_at)
+              VALUES (?,?,?,?)`).run(scannerHash(token), user.id, now.toISOString(), expiresAt);
+  L.audit(user, 'scanner.connect', 'scanner', '', '출퇴근 스캐너 연결');
+  return { token, expires_at: expiresAt };
+}
+
+function requireScanner(token) {
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token))
+    throw new HttpError(401, '스캐너 인증이 필요합니다.');
+  const session = db.prepare(`SELECT s.* FROM scanner_sessions s
+    JOIN users u ON u.id=s.created_by
+    WHERE s.token_hash=? AND u.status='active' AND u.role IN ('owner','manager')`)
+    .get(scannerHash(token));
+  if (!session || session.revoked_at || Date.parse(session.expires_at) <= Date.now())
+    throw new HttpError(401, '스캐너 연결이 만료되었습니다.');
+  return session;
+}
+
+function logoutScanner(token) {
+  requireScanner(token);
+  db.prepare('UPDATE scanner_sessions SET revoked_at=? WHERE token_hash=?')
+    .run(new Date().toISOString(), scannerHash(token));
+  L.audit(null, 'scanner.disconnect', 'scanner', '', '출퇴근 스캐너 연결 해제');
+  return { ok: true };
+}
+
+function revokeAllScannerSessions(user) {
+  if (!isManagerUp(user)) denied();
+  const now = new Date().toISOString();
+  const result = db.prepare(`UPDATE scanner_sessions SET revoked_at=?
+    WHERE revoked_at IS NULL AND expires_at>?`).run(now, now);
+  L.audit(user, 'scanner.revoke-all', 'scanner', '', `${result.changes}개 스캐너 연결 해제`);
+  return { ok: true, revoked: Number(result.changes) };
+}
+
+function scanAttendance(token, body) {
+  requireScanner(token);
+  const code = String(body.code || '').trim();
+  if (!/^DBA1\.[A-Za-z0-9_-]{43}$/.test(code)) bad('등록된 직원 QR이 아닙니다.');
+  const target = db.prepare(`SELECT u.* FROM attendance_badges b
+    JOIN users u ON u.id=b.user_id WHERE b.token=?`).get(code);
+  if (!target || target.status !== 'active') bad('사용할 수 없는 직원 QR입니다.');
+
+  const now = new Date();
+  const { date, time } = localStamp(now);
+  const scannedAt = now.toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const last = db.prepare(`SELECT scanned_at FROM attendance_scans
+      WHERE user_id=? ORDER BY id DESC LIMIT 1`).get(target.id);
+    if (last && now.getTime() - Date.parse(last.scanned_at) < 2 * 60 * 1000)
+      bad('방금 스캔했습니다. 2분 뒤 다시 시도하세요.');
+    const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(target.id, date);
+    let action;
+    if (!exist || !exist.actual_in) {
+      if (exist && exist.actual_out) bad('출퇴근 기록을 확인해 주세요.');
+      action = 'check-in';
+      const late = L.calcLate(target.work_start, time);
+      if (exist) db.prepare('UPDATE attendance SET actual_in=?,late_minutes=? WHERE id=?')
+        .run(time, late, exist.id);
+      else db.prepare(`INSERT INTO attendance (user_id,work_date,scheduled_in,actual_in,late_minutes)
+        VALUES (?,?,?,?,?)`).run(target.id, date, target.work_start, time, late);
+    } else {
+      if (exist.actual_out) bad('오늘 출퇴근 기록이 이미 완료되었습니다.');
+      action = 'check-out';
+      db.prepare('UPDATE attendance SET actual_out=? WHERE id=?').run(time, exist.id);
+    }
+    db.prepare('INSERT INTO attendance_scans (user_id,action,scanned_at) VALUES (?,?,?)')
+      .run(target.id, action, scannedAt);
+    L.audit(null, `attendance.qr.${action}`, 'attendance', `${target.id}/${date}`,
+      `${target.name} ${time} QR 스캔`);
+    db.exec('COMMIT');
+    return { action, name: target.name, date, time };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 function updateStaff(user, id, b) {
@@ -153,9 +377,11 @@ function updateStaff(user, id, b) {
   if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
   if (!isManagerUp(user)) denied();
   if (!isOwner(user)) {
-    if (target.role === 'owner') bad('원장 계정은 원장 본인만 수정할 수 있습니다.');
-    if (b.role !== undefined && b.role !== target.role) bad('권한 변경은 원장만 할 수 있습니다.');
+    if (target.role !== 'staff') denied();
+    if (b.role !== undefined && b.role !== 'staff') denied();
   }
+  if (b.role !== undefined && !['owner', 'director', 'manager', 'staff'].includes(String(b.role)))
+    bad('올바른 권한을 선택하세요.');
 
   const fields = ['name', 'role', 'position', 'hire_date', 'status', 'work_start', 'work_end', 'work_days', 'annual_total'];
   const changes = [];
@@ -186,7 +412,7 @@ function changePassword(user, id, b) {
 
 function listLeave(user, q) {
   const w = ['1=1'], p = [];
-  if (!isManagerUp(user)) { w.push('r.user_id=?'); p.push(user.id); }
+  if (!canViewAll(user)) { w.push('r.user_id=?'); p.push(user.id); }
   else if (q.user_id) { w.push('r.user_id=?'); p.push(Number(q.user_id)); }
   if (q.status) { w.push('r.status=?'); p.push(q.status); }
   if (q.month) { w.push('(substr(r.start_date,1,7)=? OR substr(r.end_date,1,7)=?)'); p.push(q.month, q.month); }
@@ -239,7 +465,7 @@ function cancelRequest(kind, user, id) {
   const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id);
   if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
   if (row.user_id !== user.id && !isOwner(user)) denied();
-  if (row.status !== 'pending' && !isOwner(user)) bad('승인된 신청은 원장만 취소할 수 있습니다.');
+  if (row.status !== 'pending' && !isOwner(user)) bad('승인된 신청은 대표원장만 취소할 수 있습니다.');
   db.prepare(`UPDATE ${table} SET status='canceled' WHERE id=?`).run(id);
   L.audit(user, `${kind}.cancel`, kind, id, '');
   return { ok: true };
@@ -249,7 +475,7 @@ function cancelRequest(kind, user, id) {
 
 function listOvertime(user, q) {
   const w = ['1=1'], p = [];
-  if (!isManagerUp(user)) { w.push('r.user_id=?'); p.push(user.id); }
+  if (!canViewAll(user)) { w.push('r.user_id=?'); p.push(user.id); }
   else if (q.user_id) { w.push('r.user_id=?'); p.push(Number(q.user_id)); }
   if (q.status) { w.push('r.status=?'); p.push(q.status); }
   if (q.month) { w.push('substr(r.work_date,1,7)=?'); p.push(q.month); }
@@ -277,7 +503,7 @@ function createOvertime(user, b) {
 function listAttendance(user, q) {
   const month = q.month || L.thisMonth();
   const w = ['substr(a.work_date,1,7)=?'], p = [month];
-  if (!isManagerUp(user)) { w.push('a.user_id=?'); p.push(user.id); }
+  if (!canViewAll(user)) { w.push('a.user_id=?'); p.push(user.id); }
   else if (q.user_id) { w.push('a.user_id=?'); p.push(Number(q.user_id)); }
   return db.prepare(`SELECT a.*, u.name, u.position, e.name AS editor
     FROM attendance a JOIN users u ON u.id=a.user_id
@@ -285,9 +511,9 @@ function listAttendance(user, q) {
     WHERE ${w.join(' AND ')} ORDER BY a.work_date DESC, u.name`).all(...p);
 }
 
-function checkIn(user, b) {
-  const date = b.work_date || L.today();
-  const time = b.time || L.nowTime();
+function checkIn(user) {
+  if (!isManagerUp(user)) denied();
+  const { date, time } = localStamp();
   const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, date);
   if (exist && exist.actual_in) bad('이미 출근 기록이 있습니다.');
   const late = L.calcLate(user.work_start, time);
@@ -298,11 +524,12 @@ function checkIn(user, b) {
   return { ok: true, time, late_minutes: late };
 }
 
-function checkOut(user, b) {
-  const date = b.work_date || L.today();
-  const time = b.time || L.nowTime();
+function checkOut(user) {
+  if (!isManagerUp(user)) denied();
+  const { date, time } = localStamp();
   const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, date);
   if (!exist || !exist.actual_in) bad('출근 기록이 먼저 필요합니다.');
+  if (exist.actual_out) bad('이미 퇴근 기록이 있습니다.');
   db.prepare('UPDATE attendance SET actual_out=? WHERE id=?').run(time, exist.id);
   L.audit(user, 'attendance.checkout', 'attendance', date, time);
   return { ok: true, time };
@@ -339,7 +566,7 @@ const STAT_FIELDS = ['new_patients', 'registered', 'visited', 'canceled', 'nosho
   'ch_naver', 'ch_referral', 'ch_sign', 'ch_ad', 'ch_etc'];
 
 function listStats(user, q) {
-  if (!isManagerUp(user)) denied();
+  if (!canViewAll(user)) denied();
   const month = q.month || L.thisMonth();
   const rows = db.prepare(`SELECT s.*, u.name AS editor FROM patient_stats s
     LEFT JOIN users u ON u.id=s.updated_by
@@ -384,7 +611,7 @@ function importStats(user, b) {
 }
 
 function monthlyStats(user, q) {
-  if (!isManagerUp(user)) denied();
+  if (!canViewAll(user)) denied();
   const n = Math.min(24, Math.max(3, Number(q.months || 12)));
   const base = q.month || L.thisMonth();
   const rows = [];
@@ -398,7 +625,7 @@ function monthlyStats(user, q) {
 /* ----------------------------------- 설정 ---------------------------------- */
 
 function getSettings(user) {
-  if (!isManagerUp(user)) denied();
+  if (!canViewAll(user)) denied();
   return L.allSettings();
 }
 
@@ -426,8 +653,10 @@ function auditLog(user, q) {
 module.exports = {
   HttpError, login, logout, userFromToken, publicUser, dashboard,
   listStaff, createStaff, updateStaff, changePassword,
+  registerSignup, listSignupRequests, approveSignup, rejectSignup,
+  getBadge, rotateBadge, createScannerSession, scanAttendance, logoutScanner, revokeAllScannerSessions,
   listLeave, createLeave, listOvertime, createOvertime, decide, cancelRequest,
   listAttendance, checkIn, checkOut, upsertAttendance,
   listStats, saveStat, importStats, monthlyStats,
-  getSettings, putSettings, auditLog, isManagerUp, isOwner, canApprove,
+  getSettings, putSettings, auditLog, isManagerUp, isOwner, canViewAll, canApprove,
 };
