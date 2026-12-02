@@ -123,7 +123,7 @@ async function submitCode(raw, source) {
       cameraRearmButton.hidden = true;
       showMode();
       const help = setupSection.querySelector('.scanner-help');
-      help.textContent = '기기 연결이 만료되었습니다. 관리자 계정으로 다시 연결해 주세요.';
+      help.textContent = '기기 연결이 만료되었습니다. 대표원장 또는 실장 계정으로 다시 연결해 주세요.';
     } else {
       setResult('기록하지 못했습니다.', error.message, 'error');
     }
@@ -160,7 +160,7 @@ document.getElementById('setupForm').addEventListener('submit', async (event) =>
     setupSection.querySelector('.scanner-help').textContent = error.message;
   } finally {
     if (adminToken) {
-      try { await request('/api/logout', {}, `Bearer ${adminToken}`); } catch { /* 관리자 토큰은 저장하지 않습니다. */ }
+      try { await request('/api/logout', {}, `Bearer ${adminToken}`); } catch { /* 연결용 로그인 토큰은 저장하지 않습니다. */ }
     }
     button.disabled = false;
     button.textContent = '기기 연결하기';

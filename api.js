@@ -12,6 +12,7 @@ const denied = () => { throw new HttpError(403, '권한이 없습니다.'); };
 
 const isManagerUp = (u) => u.role === 'owner' || u.role === 'manager';
 const isOwner = (u) => u.role === 'owner';
+const canViewAll = (u) => isManagerUp(u) || u.role === 'director';
 const canApprove = (u) =>
   L.get('approver_role') === 'owner_manager' ? isManagerUp(u) : isOwner(u);
 
@@ -26,7 +27,7 @@ function login(body) {
   if (!u) {
     const pending = db.prepare('SELECT pw_salt,pw_hash FROM signup_requests WHERE username=?').get(username);
     if (pending && verifyPassword(String(body.password || ''), pending.pw_salt, pending.pw_hash))
-      throw new HttpError(403, '가입 승인 대기 중입니다. 관리자 승인 후 로그인해 주세요.');
+      throw new HttpError(403, '가입 승인 대기 중입니다. 대표원장 또는 실장 승인 후 로그인해 주세요.');
     throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
   }
   if (!verifyPassword(String(body.password || ''), u.pw_salt, u.pw_hash))
@@ -58,7 +59,8 @@ function userFromToken(token) {
   if (!token) return null;
   const s = db.prepare('SELECT * FROM sessions WHERE token=?').get(token);
   if (!s || new Date(s.expires_at) < new Date()) return null;
-  return db.prepare('SELECT * FROM users WHERE id=?').get(s.user_id) || null;
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(s.user_id);
+  return user && user.status !== 'resigned' ? user : null;
 }
 
 /* --------------------------------- 대시보드 -------------------------------- */
@@ -82,7 +84,7 @@ function monthSum(month) {
 function dashboard(user, q) {
   const month = q.month || L.thisMonth();
   const prev = L.shiftMonth(month, -1);
-  const staffOnly = !isManagerUp(user);
+  const staffOnly = !canViewAll(user);
 
   const trend = [];
   for (let i = 5; i >= 0; i--) {
@@ -132,7 +134,7 @@ function dashboard(user, q) {
 /* --------------------------------- 직원 관리 -------------------------------- */
 
 function listStaff(user, q) {
-  const rows = isManagerUp(user)
+  const rows = canViewAll(user)
     ? db.prepare(`SELECT ${USER_COLS} FROM users ${q.all === '1' ? '' : "WHERE status!='resigned'"} ORDER BY role, name`).all()
     : db.prepare(`SELECT ${USER_COLS} FROM users WHERE id=?`).all(user.id);
   return rows.map((r) => ({ ...r, leave: L.leaveSummary(r.id) }));
@@ -140,7 +142,9 @@ function listStaff(user, q) {
 
 function createStaff(user, b) {
   if (!isManagerUp(user)) denied();
-  if ((b.role || 'staff') === 'owner' && !isOwner(user)) bad('원장 권한 계정은 원장만 만들 수 있습니다.');
+  const role = String(b.role || 'staff');
+  if (!['owner', 'director', 'manager', 'staff'].includes(role)) bad('올바른 권한을 선택하세요.');
+  if (role !== 'staff' && !isOwner(user)) denied();
   if (!b.username || !b.name || !b.hire_date) bad('아이디, 이름, 입사일은 필수입니다.');
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(b.username)) bad('아이디는 영문·숫자·밑줄 3~20자로 입력하세요.');
   if (db.prepare('SELECT 1 FROM users WHERE username=?').get(b.username) ||
@@ -150,11 +154,11 @@ function createStaff(user, b) {
   const r = db.prepare(`INSERT INTO users
     (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-    b.username, b.name, b.role || 'staff', b.position || '', b.hire_date, b.status || 'active',
+    b.username, b.name, role, b.position || '', b.hire_date, b.status || 'active',
     b.work_start || L.get('work_start'), b.work_end || L.get('work_end'),
     b.work_days || L.get('work_days'), Number(b.annual_total ?? L.get('annual_default')), salt, hash);
   issueBadge(Number(r.lastInsertRowid));
-  L.audit(user, 'staff.create', 'user', r.lastInsertRowid, `${b.name} (${b.role || 'staff'})`);
+  L.audit(user, 'staff.create', 'user', r.lastInsertRowid, `${b.name} (${role})`);
   return { id: Number(r.lastInsertRowid) };
 }
 
@@ -180,7 +184,7 @@ function registerSignup(input) {
       db.prepare('SELECT 1 FROM signup_requests WHERE username=?').get(username))
     bad('이미 사용 중이거나 승인 대기 중인 아이디입니다.');
   if (db.prepare('SELECT COUNT(*) AS count FROM signup_requests').get().count >= 100)
-    throw new HttpError(429, '가입 신청이 많습니다. 관리자에게 문의해 주세요.');
+    throw new HttpError(429, '가입 신청이 많습니다. 대표원장 또는 실장에게 문의해 주세요.');
   const { salt, hash } = hashPassword(password);
   db.prepare('INSERT INTO signup_requests (username,name,pw_salt,pw_hash) VALUES (?,?,?,?)')
     .run(username, name, salt, hash);
@@ -373,9 +377,11 @@ function updateStaff(user, id, b) {
   if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
   if (!isManagerUp(user)) denied();
   if (!isOwner(user)) {
-    if (target.role === 'owner') bad('원장 계정은 원장 본인만 수정할 수 있습니다.');
-    if (b.role !== undefined && b.role !== target.role) bad('권한 변경은 원장만 할 수 있습니다.');
+    if (target.role !== 'staff') denied();
+    if (b.role !== undefined && b.role !== 'staff') denied();
   }
+  if (b.role !== undefined && !['owner', 'director', 'manager', 'staff'].includes(String(b.role)))
+    bad('올바른 권한을 선택하세요.');
 
   const fields = ['name', 'role', 'position', 'hire_date', 'status', 'work_start', 'work_end', 'work_days', 'annual_total'];
   const changes = [];
@@ -406,7 +412,7 @@ function changePassword(user, id, b) {
 
 function listLeave(user, q) {
   const w = ['1=1'], p = [];
-  if (!isManagerUp(user)) { w.push('r.user_id=?'); p.push(user.id); }
+  if (!canViewAll(user)) { w.push('r.user_id=?'); p.push(user.id); }
   else if (q.user_id) { w.push('r.user_id=?'); p.push(Number(q.user_id)); }
   if (q.status) { w.push('r.status=?'); p.push(q.status); }
   if (q.month) { w.push('(substr(r.start_date,1,7)=? OR substr(r.end_date,1,7)=?)'); p.push(q.month, q.month); }
@@ -459,7 +465,7 @@ function cancelRequest(kind, user, id) {
   const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id);
   if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
   if (row.user_id !== user.id && !isOwner(user)) denied();
-  if (row.status !== 'pending' && !isOwner(user)) bad('승인된 신청은 원장만 취소할 수 있습니다.');
+  if (row.status !== 'pending' && !isOwner(user)) bad('승인된 신청은 대표원장만 취소할 수 있습니다.');
   db.prepare(`UPDATE ${table} SET status='canceled' WHERE id=?`).run(id);
   L.audit(user, `${kind}.cancel`, kind, id, '');
   return { ok: true };
@@ -469,7 +475,7 @@ function cancelRequest(kind, user, id) {
 
 function listOvertime(user, q) {
   const w = ['1=1'], p = [];
-  if (!isManagerUp(user)) { w.push('r.user_id=?'); p.push(user.id); }
+  if (!canViewAll(user)) { w.push('r.user_id=?'); p.push(user.id); }
   else if (q.user_id) { w.push('r.user_id=?'); p.push(Number(q.user_id)); }
   if (q.status) { w.push('r.status=?'); p.push(q.status); }
   if (q.month) { w.push('substr(r.work_date,1,7)=?'); p.push(q.month); }
@@ -497,7 +503,7 @@ function createOvertime(user, b) {
 function listAttendance(user, q) {
   const month = q.month || L.thisMonth();
   const w = ['substr(a.work_date,1,7)=?'], p = [month];
-  if (!isManagerUp(user)) { w.push('a.user_id=?'); p.push(user.id); }
+  if (!canViewAll(user)) { w.push('a.user_id=?'); p.push(user.id); }
   else if (q.user_id) { w.push('a.user_id=?'); p.push(Number(q.user_id)); }
   return db.prepare(`SELECT a.*, u.name, u.position, e.name AS editor
     FROM attendance a JOIN users u ON u.id=a.user_id
@@ -560,7 +566,7 @@ const STAT_FIELDS = ['new_patients', 'registered', 'visited', 'canceled', 'nosho
   'ch_naver', 'ch_referral', 'ch_sign', 'ch_ad', 'ch_etc'];
 
 function listStats(user, q) {
-  if (!isManagerUp(user)) denied();
+  if (!canViewAll(user)) denied();
   const month = q.month || L.thisMonth();
   const rows = db.prepare(`SELECT s.*, u.name AS editor FROM patient_stats s
     LEFT JOIN users u ON u.id=s.updated_by
@@ -605,7 +611,7 @@ function importStats(user, b) {
 }
 
 function monthlyStats(user, q) {
-  if (!isManagerUp(user)) denied();
+  if (!canViewAll(user)) denied();
   const n = Math.min(24, Math.max(3, Number(q.months || 12)));
   const base = q.month || L.thisMonth();
   const rows = [];
@@ -619,7 +625,7 @@ function monthlyStats(user, q) {
 /* ----------------------------------- 설정 ---------------------------------- */
 
 function getSettings(user) {
-  if (!isManagerUp(user)) denied();
+  if (!canViewAll(user)) denied();
   return L.allSettings();
 }
 
@@ -652,5 +658,5 @@ module.exports = {
   listLeave, createLeave, listOvertime, createOvertime, decide, cancelRequest,
   listAttendance, checkIn, checkOut, upsertAttendance,
   listStats, saveStat, importStats, monthlyStats,
-  getSettings, putSettings, auditLog, isManagerUp, isOwner, canApprove,
+  getSettings, putSettings, auditLog, isManagerUp, isOwner, canViewAll, canApprove,
 };

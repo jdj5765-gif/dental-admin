@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS users (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   username     TEXT NOT NULL UNIQUE,
   name         TEXT NOT NULL,
-  role         TEXT NOT NULL CHECK (role IN ('owner','manager','staff')),
+  role         TEXT NOT NULL CHECK (role IN ('owner','director','manager','staff')),
   position     TEXT NOT NULL DEFAULT '',
   hire_date    TEXT NOT NULL,
   status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','leave','resigned')),
@@ -155,6 +155,46 @@ CREATE INDEX IF NOT EXISTS idx_ot_user    ON overtime_requests(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_stats_date ON patient_stats(stat_date);
 `);
 
+// 기존 설치본의 users CHECK 제약을 확장한다. 외래 키가 붙은 다른 테이블은 보존한다.
+const usersSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get().sql;
+if (!usersSchema.includes("'director'")) {
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`CREATE TABLE users_role_migration (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      username     TEXT NOT NULL UNIQUE,
+      name         TEXT NOT NULL,
+      role         TEXT NOT NULL CHECK (role IN ('owner','director','manager','staff')),
+      position     TEXT NOT NULL DEFAULT '',
+      hire_date    TEXT NOT NULL,
+      status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','leave','resigned')),
+      work_start   TEXT NOT NULL DEFAULT '09:00',
+      work_end     TEXT NOT NULL DEFAULT '18:00',
+      work_days    TEXT NOT NULL DEFAULT '1,2,3,4,5',
+      annual_total REAL NOT NULL DEFAULT 15,
+      pw_salt      TEXT NOT NULL,
+      pw_hash      TEXT NOT NULL,
+      created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+    INSERT INTO users_role_migration
+      (id,username,name,role,position,hire_date,status,work_start,work_end,work_days,
+       annual_total,pw_salt,pw_hash,created_at)
+    SELECT id,username,name,role,position,hire_date,status,work_start,work_end,work_days,
+           annual_total,pw_salt,pw_hash,created_at FROM users;
+    DROP TABLE users;
+    ALTER TABLE users_role_migration RENAME TO users;`);
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+  const violations = db.prepare('PRAGMA foreign_key_check').all();
+  if (violations.length) throw new Error('사용자 권한 마이그레이션 후 외래 키 검사에 실패했습니다.');
+}
+
 function hashPassword(pw, salt) {
   const s = salt || crypto.randomBytes(16).toString('hex');
   const h = crypto.scryptSync(pw, s, 64).toString('hex');
@@ -183,13 +223,13 @@ function seed() {
   const n = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
   if (n > 0) return;
 
-  // 첫 실행 시 로그인용 원장 계정 하나만 만든다. 나머지 직원은 화면에서 등록.
+  // 첫 실행 시 로그인용 대표원장 계정 하나만 만든다. 나머지 직원은 화면에서 등록.
   const { salt, hash } = hashPassword('1234');
   const today = new Date().toLocaleDateString('sv-SE');
   db.prepare(`INSERT INTO users (username,name,role,position,hire_date,annual_total,pw_salt,pw_hash)
-              VALUES ('wonjang','원장','owner','',?,?,?,?)`)
+              VALUES ('wonjang','대표원장','owner','',?,?,?,?)`)
     .run(today, Number(DEFAULT_SETTINGS.annual_default), salt, hash);
-  db.prepare(`INSERT INTO audit_log (actor_name, action, detail) VALUES ('system','seed','원장 계정 생성')`).run();
+  db.prepare(`INSERT INTO audit_log (actor_name, action, detail) VALUES ('system','seed','대표원장 계정 생성')`).run();
 }
 
 module.exports = { db, hashPassword, verifyPassword, seed, DEFAULT_SETTINGS };

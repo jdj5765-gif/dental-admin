@@ -24,7 +24,9 @@ const num = (n) => Number(n || 0).toLocaleString('ko-KR');
 const hm = (m) => `${Math.floor((m || 0) / 60)}시간 ${(m || 0) % 60}분`;
 const todayStr = () => new Date().toLocaleDateString('sv-SE');
 
-const ROLE_NAME = { owner: '원장', manager: '관리자', staff: '직원' };
+const ROLE_NAME = { owner: '대표원장', director: '원장', manager: '실장', staff: '직원' };
+const canManageClinic = () => S.me && (S.me.role === 'owner' || S.me.role === 'manager');
+const canViewClinic = () => S.me && S.me.role !== 'staff';
 const STATUS_NAME = { pending: '대기', approved: '승인', rejected: '반려', canceled: '취소' };
 const LEAVE_TYPE = { annual: '연차', half_am: '오전 반차', half_pm: '오후 반차', hourly: '시간차' };
 const WORK_STATUS = { active: '재직', leave: '휴직', resigned: '퇴사' };
@@ -90,7 +92,7 @@ function renderLogin(message = '') {
         <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
         <button class="btn" style="width:100%;margin-top:4px">로그인</button>
         <button class="auth-switch" id="showSignup" type="button">직원 회원가입</button>
-        <p class="auth-help">직원 가입 신청은 관리자 승인 후 사용할 수 있습니다.</p>
+        <p class="auth-help">직원 가입 신청은 대표원장 또는 실장 승인 후 사용할 수 있습니다.</p>
       </form>
     </div>`;
   $('#showSignup').onclick = renderSignup;
@@ -112,7 +114,7 @@ function renderSignup() {
       <form class="login-card" id="signupForm">
         <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
         <h1>직원 회원가입</h1>
-        <p class="sub">신청 후 원장 또는 관리자가 승인하면 로그인하고 출퇴근 QR을 받을 수 있습니다.</p>
+        <p class="sub">신청 후 대표원장 또는 실장이 승인하면 로그인하고 출퇴근 QR을 받을 수 있습니다.</p>
         <label class="field"><span>이름</span><input name="name" autocomplete="name" minlength="2" maxlength="50" required /></label>
         <label class="field"><span>아이디</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_]{3,20}" title="영문·숫자·밑줄 3~20자" required /></label>
         <label class="field"><span>비밀번호 (8자 이상)</span><input name="password" type="password" autocomplete="new-password" minlength="8" required /></label>
@@ -134,7 +136,7 @@ function renderSignup() {
     button.disabled = true;
     try {
       await api('POST', '/api/signup', { username: data.username, name: data.name, password: data.password });
-      renderLogin('가입 신청이 접수되었습니다. 관리자 승인 후 로그인할 수 있습니다.');
+      renderLogin('가입 신청이 접수되었습니다. 대표원장 또는 실장 승인 후 로그인할 수 있습니다.');
     } catch (err) {
       toast(err.message, true);
       button.disabled = false;
@@ -159,7 +161,7 @@ const ICON = {
 const MENU = [
   { id: 'dashboard', label: '대시보드', icon: 'grid' },
   { label: '인사관리', icon: 'users', children: [['staff', '직원'], ['leave', '연차'], ['overtime', '초과근무'], ['attendance', '지각 · 출퇴근']] },
-  { label: '환자 운영지표', icon: 'chart', managerOnly: true, children: [['stats-daily', '일별 입력'], ['stats-monthly', '월별 현황'], ['stats-channel', '유입 경로 분석']] },
+  { label: '환자 운영지표', icon: 'chart', clinicOnly: true, children: [['stats-daily', '일별 지표'], ['stats-monthly', '월별 현황'], ['stats-channel', '유입 경로 분석']] },
   { label: '설정', icon: 'gear', managerOnly: true, children: [['settings', '근무 · 연차 · 권한'], ['audit', '변경 이력']] },
   { label: '급여관리', icon: 'card', disabled: true },
 ];
@@ -173,8 +175,8 @@ const NOTICES = [
 ];
 
 function renderShell() {
-  const isManager = S.me.role !== 'staff';
-  const sideNum = isManager
+  const canManage = canManageClinic();
+  const sideNum = canManage
     ? { label: '승인 대기', value: S.pendingCount, unit: '건' }
     : { label: '내 잔여 연차', value: S.myRemain ?? '-', unit: '일' };
 
@@ -185,9 +187,9 @@ function renderShell() {
       ${badge ? `<span class="nav-badge">${badge}</span>` : ''}
     </div>`;
 
-  const nav = MENU.filter((m) => !m.managerOnly || isManager).map((m) => {
+  const nav = MENU.filter((m) => (!m.managerOnly || canManage) && (!m.clinicOnly || canViewClinic())).map((m) => {
     if (m.disabled) return `<div class="nav-item disabled"><span class="ico">${ICON[m.icon]}</span><span class="txt">${m.label}</span><span style="font-size:11.5px;color:#5b616a">추후</span></div>`;
-    if (!m.children) return navItem(m.id, m.label, m.icon, m.id === 'dashboard' ? S.pendingCount : 0);
+    if (!m.children) return navItem(m.id, m.label, m.icon, m.id === 'dashboard' && canManage ? S.pendingCount : 0);
     const open = S.openGroups.includes(m.label) || m.children.some(([id]) => id === S.page);
     return `
       <div class="nav-item ${open ? 'open' : ''}" data-group="${esc(m.label)}">
@@ -225,7 +227,7 @@ function renderShell() {
         <div id="view"></div>
       </main>
     </div>
-    <button class="fab" id="fabBtn" title="${isManager ? '출퇴근 기록' : '내 출퇴근 QR 보기'}">${ICON.clock}</button>`;
+    <button class="fab" id="fabBtn" title="${canManage ? '출퇴근 기록' : '내 출퇴근 QR 보기'}">${ICON.clock}</button>`;
 
   $$('[data-page]').forEach((n) => { n.onclick = () => { S.page = n.dataset.page; render(); }; });
   $$('[data-group]').forEach((n) => {
@@ -271,10 +273,10 @@ function tile(label, value, unit, deltaHtml) {
 }
 
 async function openCheckModal() {
-  if (S.me.role === 'staff') return showStaffBadge(S.me);
+  if (!canManageClinic()) return showStaffBadge(S.me);
   let att = null;
   try { att = (await api('GET', `/api/attendance?month=${todayStr().slice(0, 7)}`)).find((a) => a.work_date === todayStr() && a.user_id === S.me.id) || null; } catch {}
-  const close = modal('관리자 출퇴근 예외 기록', `
+  const close = modal('대표원장·실장 출퇴근 예외 기록', `
     <div class="grid g2" style="margin-bottom:16px">
       ${tile('출근', att && att.actual_in ? att.actual_in : '–')}
       ${tile('퇴근', att && att.actual_out ? att.actual_out : '–')}
@@ -294,7 +296,7 @@ async function openCheckModal() {
 }
 
 function openAttendanceAction() {
-  if (S.me.role === 'staff') return showStaffBadge(S.me);
+  if (!canManageClinic()) return showStaffBadge(S.me);
   return openCheckModal();
 }
 
@@ -423,7 +425,7 @@ const PAGES = {
       <div class="card">
         <div class="head"><h3>근태 현황</h3><div class="spacer"></div>
           <span style="color:#8a9099;font-size:13px">오늘 ${d.today}</span></div>
-        <p class="sub-desc">직원은 개인 QR을 치과 스캔 기기에 보여 출퇴근을 기록합니다. 관리자는 예외 상황을 수정합니다.</p>
+        <p class="sub-desc">직원은 개인 QR을 치과 스캔 기기에 보여 출퇴근을 기록합니다. 대표원장과 실장은 예외 상황을 수정합니다.</p>
         <div class="subcards g3">
           <div class="subcard">
             <div class="t">초과근무 합계</div>
@@ -441,7 +443,7 @@ const PAGES = {
             <div class="t">오늘 내 출퇴근</div>
             <div class="big">출근 <b>${a && a.actual_in ? a.actual_in : '–'}</b> <span style="color:#d9dce1">|</span> 퇴근 <b>${a && a.actual_out ? a.actual_out : '–'}</b></div>
             ${a && a.late_minutes > 0 && !a.excused ? `<div class="foot"><span class="hi">${a.late_minutes}분 지각</span>으로 기록되었습니다</div>` : '<div class="foot">QR 스캔 시 지각 여부가 자동 계산됩니다</div>'}
-            <button class="btn-y" id="ciBtn">${S.me.role === 'staff' ? '내 출퇴근 QR 보기' : '관리자 예외 기록'}</button>
+            <button class="btn-y" id="ciBtn">${canManageClinic() ? '출퇴근 예외 기록' : '내 출퇴근 QR 보기'}</button>
           </div>
         </div>
       </div>
@@ -449,7 +451,7 @@ const PAGES = {
       <div class="card">
         <div class="head"><h3>승인 대기</h3><div class="spacer"></div>
           <span class="tag pending">연차 ${d.pending.leave.length}건 · 초과근무 ${d.pending.overtime.length}건</span></div>
-        <p class="sub-desc">${d.canApprove ? '신청 내용을 확인하고 바로 승인하거나 반려할 수 있습니다.' : '원장 승인 대기 중인 신청입니다.'}</p>
+        <p class="sub-desc">${d.canApprove ? '신청 내용을 확인하고 바로 승인하거나 반려할 수 있습니다.' : '승인권자 처리 대기 중인 신청입니다.'}</p>
         <div class="table-wrap"><table>
           <thead><tr><th>직원</th><th>구분</th><th>내용</th><th>사유</th><th class="num">처리</th></tr></thead>
           <tbody>${pendingRows || '<tr><td colspan="5" class="empty">승인 대기 중인 항목이 없습니다.</td></tr>'}</tbody>
@@ -499,26 +501,27 @@ const PAGES = {
     bindMonth();
     bindDecide();
     const goStats = $('#goStats');
-    goStats.onclick = () => { S.page = S.me.role === 'staff' ? 'attendance' : 'stats-daily'; render(); };
+    goStats.onclick = () => { S.page = canViewClinic() ? 'stats-daily' : 'leave'; render(); };
     if (S.me.role === 'staff') goStats.textContent = '연차 신청하기';
+    else if (S.me.role === 'director') goStats.textContent = '지표 보기';
     $('#ciBtn').onclick = openAttendanceAction;
   },
 
   /* ------------------------------ 직원 관리 ------------------------------ */
   async staff(view) {
-    setTitle('직원', '이름 · 직책 · 입사일 · 근무 상태와 기본 근무시간을 관리합니다.');
+    setTitle('직원', canManageClinic() ? '직원 정보와 근무시간을 관리합니다.' : '직원 정보를 조회합니다.');
     const isOwner = S.me.role === 'owner';
-    const canManage = S.me.role !== 'staff';
+    const canManage = canManageClinic();
     const [rows, signupRequests] = await Promise.all([
       api('GET', '/api/staff?all=1'),
       canManage ? api('GET', '/api/signup-requests') : Promise.resolve([]),
     ]);
     const active = rows.filter((u) => u.status === 'active');
-    const canEdit = (u) => isOwner || (canManage && u.role !== 'owner');
+    const canEdit = (u) => isOwner || (S.me.role === 'manager' && u.role === 'staff');
     const canReset = (u) => isOwner || u.id === S.me.id || (S.me.role === 'manager' && u.role === 'staff');
 
     view.innerHTML = `
-      ${canManage ? `<div class="grid g4">
+      ${canViewClinic() ? `<div class="grid g4">
         ${tile('재직 중', active.length, '명')}
         ${tile('휴직', rows.filter((u) => u.status === 'leave').length, '명')}
         ${tile('퇴사', rows.filter((u) => u.status === 'resigned').length, '명')}
@@ -560,7 +563,7 @@ const PAGES = {
           <td>${weekdayLabel(u.work_days)}</td>
           <td class="num">${u.leave.remain} / ${u.leave.total}일</td>
           <td class="num">
-            ${u.status === 'active' ? `<button class="btn ghost sm" data-badge="${u.id}">출퇴근 QR</button>` : ''}
+            ${u.status === 'active' && (canManage || u.id === S.me.id) ? `<button class="btn ghost sm" data-badge="${u.id}">출퇴근 QR</button>` : ''}
             ${canEdit(u) ? `<button class="btn ghost sm" data-edit="${u.id}">수정</button>` : ''}
             ${canReset(u) ? `<button class="btn ghost sm" data-pw="${u.id}">비밀번호</button>` : ''}
             ${canEdit(u) && u.status === 'active' && u.id !== S.me.id ? `<button class="btn ghost sm" data-quit="${u.id}" data-name="${esc(u.name)}">퇴사</button>` : ''}
@@ -569,7 +572,7 @@ const PAGES = {
       <div class="card note">
         급여 정보는 1차 버전에 포함하지 않았습니다. 다만 <b>권한 구조는 미리 분리</b>되어 있어,
         직원 계정은 본인 데이터만 조회·신청할 수 있고 다른 직원의 근태는 보이지 않습니다.
-        ${canManage && !isOwner ? '<br /><b>관리자</b>는 직원 등록과 정보 수정이 가능하지만, 권한(원장·관리자·직원) 변경은 원장만 할 수 있습니다.' : ''}
+        ${S.me.role === 'manager' ? '<br /><b>실장</b>은 직원 계정만 등록·수정할 수 있습니다. 역할 변경은 대표원장만 할 수 있습니다.' : ''}
       </div>`;
 
     if (canManage) $('#addBtn').onclick = () => staffForm(null);
@@ -603,7 +606,7 @@ const PAGES = {
       };
     });
     if (canManage) $('#revokeScanners').onclick = async () => {
-      if (!confirm('모든 갤럭시·PC 스캔 기기의 연결을 해제할까요? 각 기기를 관리자 계정으로 다시 연결해야 합니다.')) return;
+      if (!confirm('모든 갤럭시·PC 스캔 기기의 연결을 해제할까요? 각 기기를 대표원장 또는 실장 계정으로 다시 연결해야 합니다.')) return;
       try {
         await api('POST', '/api/scanner/revoke-all');
         toast('모든 스캔 기기의 연결을 해제했습니다.');
@@ -668,7 +671,7 @@ const PAGES = {
     bindMonth();
     bindDecide();
     $('#newBtn').onclick = () => {
-      const canPick = S.me.role !== 'staff';
+      const canPick = canManageClinic();
       modal('연차 신청', `
         ${canPick ? `<label class="field"><span>직원</span><select name="user_id">${staff.map((s) => `<option value="${s.id}" ${s.id === S.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
         <label class="field"><span>구분</span><select name="type" id="lvType">
@@ -730,7 +733,7 @@ const PAGES = {
     bindMonth();
     bindDecide();
     $('#newBtn').onclick = () => modal('초과근무 신청', `
-      ${S.me.role !== 'staff' ? `<label class="field"><span>직원</span><select name="user_id">${staff.map((s) => `<option value="${s.id}" ${s.id === S.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+      ${canManageClinic() ? `<label class="field"><span>직원</span><select name="user_id">${staff.map((s) => `<option value="${s.id}" ${s.id === S.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
       <label class="field"><span>날짜</span><input name="work_date" type="date" value="${todayStr()}" required /></label>
       <div class="row">
         <label class="field"><span>시작</span><input name="start_time" type="time" value="18:00" required /></label>
@@ -742,13 +745,13 @@ const PAGES = {
 
   /* --------------------------- 지각 · 출퇴근 --------------------------- */
   async attendance(view) {
-    setTitle('지각 · 출퇴근', '직원은 개인 QR을 스캔해 기록하고, 관리자가 예외 상황을 수정합니다. 수정 내용은 변경 이력에 남습니다.');
+    setTitle('지각 · 출퇴근', '개인 QR을 스캔해 기록합니다. 대표원장과 실장의 수정 내용은 변경 이력에 남습니다.');
     const [rows, staff, settings] = await Promise.all([
       api('GET', `/api/attendance?month=${S.month}`),
       api('GET', '/api/staff'),
-      S.me.role !== 'staff' ? api('GET', '/api/settings') : Promise.resolve({}),
+      canViewClinic() ? api('GET', '/api/settings') : Promise.resolve({}),
     ]);
-    const isManager = S.me.role !== 'staff';
+    const isManager = canManageClinic();
     view.innerHTML = `
       ${monthToolbar(isManager ? '<button class="btn" id="editBtn">근태 기록 입력 · 수정</button>' : '')}
       <div class="grid g3">
@@ -759,7 +762,7 @@ const PAGES = {
       <div class="card">
         <div class="head"><h3>근태 기록</h3><div class="spacer"></div>
           <span style="color:#8a9099;font-size:13px">${S.month}${settings.late_grace_minutes ? ` · 유예 ${settings.late_grace_minutes}분 적용` : ''}</span></div>
-        <p class="sub-desc">관리자가 수정하면 누가 무엇을 바꿨는지 변경 이력에 남습니다.</p>
+        <p class="sub-desc">대표원장 또는 실장이 수정하면 누가 무엇을 바꿨는지 변경 이력에 남습니다.</p>
         <div class="table-wrap"><table>
           <thead><tr><th>날짜</th><th>직원</th><th>예정 출근</th><th>실제 출근</th><th>퇴근</th><th class="num">지각</th><th>사유</th><th>수정자</th>${isManager ? '<th class="num">관리</th>' : ''}</tr></thead>
           <tbody>${rows.map((a) => `<tr>
@@ -781,11 +784,12 @@ const PAGES = {
 
   /* ---------------------------- 일별 지표 입력 ---------------------------- */
   async 'stats-daily'(view) {
-    setTitle('일별 입력', '환자 이름·진료기록 없이 숫자만 관리합니다. 접수 환자 수는 방문 건수 기준입니다.');
+    const canEdit = canManageClinic();
+    setTitle('일별 지표', '환자 이름·진료기록 없이 숫자만 관리합니다. 접수 환자 수는 방문 건수 기준입니다.');
     const d = await api('GET', `/api/stats?month=${S.month}`);
     const t = d.total;
     view.innerHTML = `
-      ${monthToolbar('<button class="btn ghost" id="csvBtn">CSV 업로드</button><button class="btn" id="addBtn">일별 입력</button>')}
+      ${monthToolbar(canEdit ? '<button class="btn ghost" id="csvBtn">CSV 업로드</button><button class="btn" id="addBtn">일별 입력</button>' : '')}
       <div class="grid g4">
         ${tile('신환 수', t.new_patients, '명')}
         ${tile('접수 (방문 건수)', t.registered, '건')}
@@ -796,15 +800,15 @@ const PAGES = {
         <div class="head"><h3>일별 기록</h3><div class="spacer"></div><span style="color:#8a9099;font-size:13px">${S.month}</span></div>
         <div class="table-wrap"><table>
           <thead><tr><th>날짜</th><th class="num">신환</th><th class="num">접수</th><th class="num">내원</th><th class="num">취소</th><th class="num">노쇼</th><th class="num">재진</th>
-          ${CHANNELS.map(([, n]) => `<th class="num">${n}</th>`).join('')}<th>메모</th><th>입력자</th><th class="num">관리</th></tr></thead>
+          ${CHANNELS.map(([, n]) => `<th class="num">${n}</th>`).join('')}<th>메모</th><th>입력자</th>${canEdit ? '<th class="num">관리</th>' : ''}</tr></thead>
           <tbody>${d.rows.map((r) => `<tr>
             <td>${r.stat_date}</td>
             <td class="num">${num(r.new_patients)}</td><td class="num">${num(r.registered)}</td><td class="num">${num(r.visited)}</td>
             <td class="num">${num(r.canceled)}</td><td class="num">${num(r.noshow)}</td><td class="num">${num(r.revisit)}</td>
             ${CHANNELS.map(([k]) => `<td class="num">${num(r[k])}</td>`).join('')}
             <td>${esc(r.memo || '-')}</td><td>${esc(r.editor || '-')}</td>
-            <td class="num"><button class="btn ghost sm" data-stat='${esc(JSON.stringify(r))}'>수정</button></td>
-          </tr>`).join('') || `<tr><td colspan="${13 + CHANNELS.length - 2}" class="empty">입력된 기록이 없습니다.</td></tr>`}</tbody>
+            ${canEdit ? `<td class="num"><button class="btn ghost sm" data-stat='${esc(JSON.stringify(r))}'>수정</button></td>` : ''}
+          </tr>`).join('') || `<tr><td colspan="${9 + CHANNELS.length + (canEdit ? 1 : 0)}" class="empty">입력된 기록이 없습니다.</td></tr>`}</tbody>
         </table></div>
       </div>
       <div class="card note">
@@ -813,6 +817,7 @@ const PAGES = {
         실제 내원 수 = 실제 진료를 받은 방문 건수
       </div>`;
     bindMonth();
+    if (!canEdit) return;
     $('#addBtn').onclick = () => statForm(null);
     $$('[data-stat]').forEach((b) => { b.onclick = () => statForm(JSON.parse(b.dataset.stat)); });
     $('#csvBtn').onclick = () => modal('CSV 업로드', `
@@ -922,12 +927,12 @@ const PAGES = {
         <div class="row">
           <label class="field"><span>1일 근무시간 (시간차 환산 기준)</span><input name="annual_hours_per_day" type="number" min="1" max="12" value="${s.annual_hours_per_day}" /></label>
           <label class="field"><span>승인 권한</span><select name="approver_role">
-            <option value="owner" ${s.approver_role === 'owner' ? 'selected' : ''}>원장만 승인</option>
-            <option value="owner_manager" ${s.approver_role === 'owner_manager' ? 'selected' : ''}>원장 + 관리자 승인</option>
+            <option value="owner" ${s.approver_role === 'owner' ? 'selected' : ''}>대표원장만 승인</option>
+            <option value="owner_manager" ${s.approver_role === 'owner_manager' ? 'selected' : ''}>대표원장 + 실장 승인</option>
           </select></label>
           <div class="fixed" style="align-self:flex-end"><button class="btn" ${isOwner ? '' : 'disabled'}>저장</button></div>
         </div>
-        ${isOwner ? '' : '<div class="note">설정 변경은 원장 권한에서만 가능합니다.</div>'}
+        ${isOwner ? '' : '<div class="note">설정 변경은 대표원장 권한에서만 가능합니다.</div>'}
       </form>
       <div class="card">
         <div class="head"><h3>사용자 권한</h3></div>
@@ -935,8 +940,9 @@ const PAGES = {
         <div class="table-wrap"><table>
           <thead><tr><th>역할</th><th>권한 범위</th></tr></thead>
           <tbody>
-            <tr><td><span class="tag owner">원장</span></td><td>전체 조회, 승인, 직원·설정 수정, 통계</td></tr>
-            <tr><td><span class="tag manager">관리자</span></td><td>직원·근태·환자 지표 입력 및 관리 (설정 변경 불가)</td></tr>
+            <tr><td><span class="tag owner">대표원장</span></td><td>전체 조회, 승인, 직원·설정·출퇴근 수정</td></tr>
+            <tr><td><span class="tag director">원장</span></td><td>치과 전체 현황 조회, 본인 신청·QR 사용 (수정·승인 권한 없음)</td></tr>
+            <tr><td><span class="tag manager">실장</span></td><td>직원 계정 관리, 출퇴근·환자 지표 수정, 설정된 범위에서 승인</td></tr>
             <tr><td><span class="tag staff">직원</span></td><td>본인 근태 조회, 개인 QR 출퇴근 기록, 연차·초과근무 신청</td></tr>
           </tbody>
         </table></div>
@@ -1021,7 +1027,7 @@ const WEEKDAYS = [[1, '월'], [2, '화'], [3, '수'], [4, '목'], [5, '금'], [6
 function staffForm(u) {
   const isOwner = S.me.role === 'owner';
   const days = String(u ? u.work_days : S.settings.work_days || '1,2,3,4,5').split(',').map((s) => s.trim());
-  const roles = isOwner ? ['owner', 'manager', 'staff'] : ['manager', 'staff'];
+  const roles = isOwner ? ['owner', 'director', 'manager', 'staff'] : ['staff'];
 
   modal(u ? `${u.name} 정보 수정` : '직원 등록', `
     ${u ? '' : `
@@ -1042,7 +1048,7 @@ function staffForm(u) {
       </label>
     </div>
     <div class="row">
-      <label class="field"><span>권한${isOwner ? '' : ' (원장 권한은 원장만 지정)'}</span><select name="role" ${u && u.role === 'owner' && !isOwner ? 'disabled' : ''}>
+      <label class="field"><span>권한${isOwner ? '' : ' (실장은 직원만 등록·수정)'}</span><select name="role">
         ${roles.map((r) => `<option value="${r}" ${(u ? u.role === r : r === 'staff') ? 'selected' : ''}>${ROLE_NAME[r]}</option>`).join('')}
       </select></label>
       <label class="field"><span>입사일</span><input name="hire_date" type="date" value="${u ? u.hire_date : todayStr()}" required /></label>
@@ -1068,7 +1074,7 @@ function staffForm(u) {
       if (!wd.length) throw new Error('근무요일을 하나 이상 선택하세요.');
       data.work_days = wd.join(',');
       delete data.wd;
-      if (u && u.role === 'owner' && S.me.role !== 'owner') delete data.role;
+      if (!isOwner) delete data.role;
       let created = null;
       if (u) await api('PUT', `/api/staff/${u.id}`, data);
       else created = await api('POST', '/api/staff', data);
@@ -1194,7 +1200,8 @@ async function boot() {
     S.settings = S.me.role === 'staff'
       ? { clinic_name: '치과 운영관리', work_start: '09:00', work_end: '18:00', work_days: '1,2,3,4,5', annual_default: 15 }
       : await api('GET', '/api/settings');
-    if (S.me.role === 'staff' && ['stats-daily', 'stats-monthly', 'stats-channel', 'settings', 'audit'].includes(S.page)) S.page = 'dashboard';
+    if (!canManageClinic() && ['settings', 'audit'].includes(S.page)) S.page = 'dashboard';
+    if (!canViewClinic() && ['stats-daily', 'stats-monthly', 'stats-channel'].includes(S.page)) S.page = 'dashboard';
     await render();
   } catch {
     renderLogin();

@@ -221,6 +221,7 @@ textarea { min-height: 70px; resize: vertical; }
 .tag.rejected { background: #ffeded; color: var(--red); }
 .tag.canceled { background: #f1f2f4; color: var(--muted); }
 .tag.owner { background: #e9e9ef; color: #4b5160; }
+.tag.director { background: #eaf1ff; color: #31599b; }
 .tag.manager { background: var(--brand-soft); color: var(--brand); }
 .tag.staff { background: #f1f2f4; color: #6b717a; }
 
