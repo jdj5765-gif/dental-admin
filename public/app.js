@@ -78,22 +78,22 @@ function modal(title, innerHtml, onSubmit) {
 
 /* ================================ 로그인 ================================ */
 
-function renderLogin() {
+function renderLogin(message = '') {
   $('#root').innerHTML = `
     <div class="login-wrap">
       <form class="login-card" id="loginForm">
         <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
         <h1>치과 운영관리</h1>
         <p class="sub">인사관리 · 환자 운영지표 내부 관리페이지</p>
+        ${message ? `<p class="auth-message" role="status">${esc(message)}</p>` : ''}
         <label class="field"><span>아이디</span><input name="username" autocomplete="username" required /></label>
         <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
         <button class="btn" style="width:100%;margin-top:4px">로그인</button>
-        <div class="login-hint">
-          <b>테스트 계정</b> (비밀번호 모두 <code>1234</code>)<br />
-          원장 <code>wonjang</code> · 관리자 <code>manager</code> · 직원 <code>staff1</code>
-        </div>
+        <button class="auth-switch" id="showSignup" type="button">직원 회원가입</button>
+        <p class="auth-help">직원 가입 신청은 관리자 승인 후 사용할 수 있습니다.</p>
       </form>
     </div>`;
+  $('#showSignup').onclick = renderSignup;
   $('#loginForm').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -103,6 +103,42 @@ function renderLogin() {
       localStorage.setItem('token', r.token);
       await boot();
     } catch (err) { toast(err.message, true); }
+  };
+}
+
+function renderSignup() {
+  $('#root').innerHTML = `
+    <div class="login-wrap">
+      <form class="login-card" id="signupForm">
+        <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
+        <h1>직원 회원가입</h1>
+        <p class="sub">신청 후 원장 또는 관리자가 승인하면 로그인하고 출퇴근 QR을 받을 수 있습니다.</p>
+        <label class="field"><span>이름</span><input name="name" autocomplete="name" minlength="2" maxlength="50" required /></label>
+        <label class="field"><span>아이디</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_]{3,20}" title="영문·숫자·밑줄 3~20자" required /></label>
+        <label class="field"><span>비밀번호 (8자 이상)</span><input name="password" type="password" autocomplete="new-password" minlength="8" required /></label>
+        <label class="field"><span>비밀번호 확인</span><input name="passwordConfirm" type="password" autocomplete="new-password" minlength="8" required /></label>
+        <button class="btn" type="submit" style="width:100%;margin-top:4px">가입 신청</button>
+        <button class="auth-switch" id="backLogin" type="button">로그인으로 돌아가기</button>
+      </form>
+    </div>`;
+  $('#backLogin').onclick = () => renderLogin();
+  $('#signupForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const data = Object.fromEntries(new FormData(form));
+    if (data.password !== data.passwordConfirm) {
+      toast('비밀번호 확인이 일치하지 않습니다.', true);
+      return;
+    }
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      await api('POST', '/api/signup', { username: data.username, name: data.name, password: data.password });
+      renderLogin('가입 신청이 접수되었습니다. 관리자 승인 후 로그인할 수 있습니다.');
+    } catch (err) {
+      toast(err.message, true);
+      button.disabled = false;
+    }
   };
 }
 
@@ -471,9 +507,12 @@ const PAGES = {
   /* ------------------------------ 직원 관리 ------------------------------ */
   async staff(view) {
     setTitle('직원', '이름 · 직책 · 입사일 · 근무 상태와 기본 근무시간을 관리합니다.');
-    const rows = await api('GET', '/api/staff?all=1');
     const isOwner = S.me.role === 'owner';
     const canManage = S.me.role !== 'staff';
+    const [rows, signupRequests] = await Promise.all([
+      api('GET', '/api/staff?all=1'),
+      canManage ? api('GET', '/api/signup-requests') : Promise.resolve([]),
+    ]);
     const active = rows.filter((u) => u.status === 'active');
     const canEdit = (u) => isOwner || (canManage && u.role !== 'owner');
     const canReset = (u) => isOwner || u.id === S.me.id || (S.me.role === 'manager' && u.role === 'staff');
@@ -484,6 +523,19 @@ const PAGES = {
         ${tile('휴직', rows.filter((u) => u.status === 'leave').length, '명')}
         ${tile('퇴사', rows.filter((u) => u.status === 'resigned').length, '명')}
         ${tile('평균 잔여 연차', active.length ? Math.round((active.reduce((a, u) => a + u.leave.remain, 0) / active.length) * 10) / 10 : 0, '일')}
+      </div>` : ''}
+
+      ${canManage ? `<div class="card signup-requests">
+        <div class="head"><h3>직원 가입 신청</h3><span class="signup-count">${signupRequests.length}건 대기</span></div>
+        <p class="sub-desc">입사일을 확인한 뒤 승인해 주세요. 승인된 직원에게 로그인과 출퇴근 QR이 제공됩니다.</p>
+        ${signupRequests.length ? `<div class="table-wrap"><table>
+          <thead><tr><th>이름</th><th>아이디</th><th>신청일</th><th class="num">처리</th></tr></thead>
+          <tbody>${signupRequests.map((r) => `<tr>
+            <td><b>${esc(r.name)}</b></td><td><code>${esc(r.username)}</code></td>
+            <td>${esc(r.created_at)}</td>
+            <td class="num"><button class="btn yellow sm" type="button" data-signup-approve="${r.id}">승인</button>
+              <button class="btn ghost sm" type="button" data-signup-reject="${r.id}">거절</button></td>
+          </tr>`).join('')}</tbody></table></div>` : '<p class="signup-empty">대기 중인 가입 신청이 없습니다.</p>'}
       </div>` : ''}
 
       <div class="card">
@@ -521,6 +573,35 @@ const PAGES = {
       </div>`;
 
     if (canManage) $('#addBtn').onclick = () => staffForm(null);
+    $$('[data-signup-approve]').forEach((button) => {
+      button.onclick = () => {
+        const request = signupRequests.find((r) => r.id === Number(button.dataset.signupApprove));
+        if (!request) return;
+        modal(`${request.name} 가입 승인`, `
+          <p class="signup-approval-note">아이디 <b>${esc(request.username)}</b>의 실제 입사일을 확인한 뒤 승인해 주세요.</p>
+          <label class="field"><span>입사일</span><input name="hire_date" type="date" value="${todayStr()}" required /></label>
+          <label class="field"><span>직책 (선택)</span><input name="position" maxlength="50" placeholder="예: 치위생사" /></label>`,
+        async (data, close) => {
+          const created = await api('POST', `/api/signup-requests/${request.id}/approve`, data);
+          close();
+          toast(`${request.name} 직원의 가입을 승인했습니다.`);
+          await render();
+          if (created.id) showStaffBadge({ id: created.id, name: request.name });
+        });
+      };
+    });
+    $$('[data-signup-reject]').forEach((button) => {
+      button.onclick = async () => {
+        const request = signupRequests.find((r) => r.id === Number(button.dataset.signupReject));
+        if (!request || !confirm(`${request.name}님의 가입 신청을 거절할까요? 거절하면 다시 신청할 수 있습니다.`)) return;
+        button.disabled = true;
+        try {
+          await api('POST', `/api/signup-requests/${request.id}/reject`);
+          toast('가입 신청을 거절했습니다.');
+          await render();
+        } catch (err) { toast(err.message, true); button.disabled = false; }
+      };
+    });
     if (canManage) $('#revokeScanners').onclick = async () => {
       if (!confirm('모든 갤럭시·PC 스캔 기기의 연결을 해제할까요? 각 기기를 관리자 계정으로 다시 연결해야 합니다.')) return;
       try {

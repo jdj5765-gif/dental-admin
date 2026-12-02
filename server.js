@@ -59,6 +59,7 @@ async function route(req, res, url) {
   const scannerToken = (req.headers.authorization || '').match(/^Scanner\s+(\S+)$/i)?.[1] || '';
 
   if (method === 'POST' && p === '/api/login') return send(res, 200, A.login(await readBody(req)));
+  if (method === 'POST' && p === '/api/signup') return send(res, 200, A.registerSignup(await readBody(req)));
   if (method === 'POST' && p === '/api/attendance/scan')
     return send(res, 200, A.scanAttendance(scannerToken, await readBody(req)));
   if (method === 'POST' && p === '/api/scanner/logout')
@@ -79,6 +80,7 @@ async function route(req, res, url) {
     case 'GET /api/dashboard':        return send(res, 200, A.dashboard(user, q));
     case 'GET /api/staff':            return send(res, 200, A.listStaff(user, q));
     case 'POST /api/staff':           return send(res, 200, A.createStaff(user, body));
+    case 'GET /api/signup-requests':  return send(res, 200, A.listSignupRequests(user));
     case 'GET /api/leave':            return send(res, 200, A.listLeave(user, q));
     case 'POST /api/leave':           return send(res, 200, A.createLeave(user, body));
     case 'GET /api/overtime':         return send(res, 200, A.listOvertime(user, q));
@@ -104,6 +106,10 @@ async function route(req, res, url) {
       return send(res, 200, await A.rotateBadge(user, id));
     if (method === 'PUT' && seg.length === 3) return send(res, 200, A.updateStaff(user, id, body));
     if (method === 'POST' && seg[3] === 'password') return send(res, 200, A.changePassword(user, id, body));
+  }
+  if (seg[1] === 'signup-requests' && id && seg.length === 4 && method === 'POST') {
+    if (seg[3] === 'approve') return send(res, 200, A.approveSignup(user, id, body));
+    if (seg[3] === 'reject') return send(res, 200, A.rejectSignup(user, id));
   }
   if ((seg[1] === 'leave' || seg[1] === 'overtime') && id && method === 'POST') {
     if (seg[3] === 'decide') return send(res, 200, A.decide(seg[1], user, id, body));

@@ -21,8 +21,14 @@ const USER_COLS = `id, username, name, role, position, hire_date, status,
 /* ---------------------------------- 인증 ---------------------------------- */
 
 function login(body) {
-  const u = db.prepare('SELECT * FROM users WHERE username=?').get(String(body.username || '').trim());
-  if (!u) throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
+  const username = String(body.username || '').trim();
+  const u = db.prepare('SELECT * FROM users WHERE username=?').get(username);
+  if (!u) {
+    const pending = db.prepare('SELECT pw_salt,pw_hash FROM signup_requests WHERE username=?').get(username);
+    if (pending && verifyPassword(String(body.password || ''), pending.pw_salt, pending.pw_hash))
+      throw new HttpError(403, '가입 승인 대기 중입니다. 관리자 승인 후 로그인해 주세요.');
+    throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
+  }
   if (!verifyPassword(String(body.password || ''), u.pw_salt, u.pw_hash))
     throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
   if (u.status === 'resigned') throw new HttpError(403, '퇴사 처리된 계정입니다.');
@@ -137,7 +143,9 @@ function createStaff(user, b) {
   if ((b.role || 'staff') === 'owner' && !isOwner(user)) bad('원장 권한 계정은 원장만 만들 수 있습니다.');
   if (!b.username || !b.name || !b.hire_date) bad('아이디, 이름, 입사일은 필수입니다.');
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(b.username)) bad('아이디는 영문·숫자·밑줄 3~20자로 입력하세요.');
-  if (db.prepare('SELECT 1 FROM users WHERE username=?').get(b.username)) bad('이미 사용 중인 아이디입니다.');
+  if (db.prepare('SELECT 1 FROM users WHERE username=?').get(b.username) ||
+      db.prepare('SELECT 1 FROM signup_requests WHERE username=?').get(b.username))
+    bad('이미 사용 중인 아이디입니다.');
   const { salt, hash } = hashPassword(String(b.password || '1234'));
   const r = db.prepare(`INSERT INTO users
     (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
@@ -148,6 +156,87 @@ function createStaff(user, b) {
   issueBadge(Number(r.lastInsertRowid));
   L.audit(user, 'staff.create', 'user', r.lastInsertRowid, `${b.name} (${b.role || 'staff'})`);
   return { id: Number(r.lastInsertRowid) };
+}
+
+function validHireDate(value) {
+  const date = String(value || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) bad('입사일을 YYYY-MM-DD 형식으로 입력하세요.');
+  const parsed = new Date(`${date}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date)
+    bad('올바른 입사일을 입력하세요.');
+  return date;
+}
+
+function registerSignup(input) {
+  const b = input && typeof input === 'object' ? input : {};
+  const username = String(b.username || '').trim();
+  const name = String(b.name || '').trim();
+  const password = String(b.password || '');
+  if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) bad('아이디는 영문·숫자·밑줄 3~20자로 입력하세요.');
+  if (name.length < 2 || name.length > 50 || /[\x00-\x1f\x7f]/.test(name))
+    bad('이름은 2~50자로 입력하세요.');
+  if (password.length < 8 || password.length > 128) bad('비밀번호는 8~128자로 입력하세요.');
+  if (db.prepare('SELECT 1 FROM users WHERE username=?').get(username) ||
+      db.prepare('SELECT 1 FROM signup_requests WHERE username=?').get(username))
+    bad('이미 사용 중이거나 승인 대기 중인 아이디입니다.');
+  if (db.prepare('SELECT COUNT(*) AS count FROM signup_requests').get().count >= 100)
+    throw new HttpError(429, '가입 신청이 많습니다. 관리자에게 문의해 주세요.');
+  const { salt, hash } = hashPassword(password);
+  db.prepare('INSERT INTO signup_requests (username,name,pw_salt,pw_hash) VALUES (?,?,?,?)')
+    .run(username, name, salt, hash);
+  L.audit(null, 'staff.signup', 'signup_request', username, `${name} 가입 신청`);
+  return { ok: true };
+}
+
+function listSignupRequests(user) {
+  if (!isManagerUp(user)) denied();
+  return db.prepare('SELECT id,username,name,created_at FROM signup_requests ORDER BY created_at,id').all();
+}
+
+function approveSignup(user, id, input) {
+  if (!isManagerUp(user)) denied();
+  const b = input && typeof input === 'object' ? input : {};
+  const hireDate = validHireDate(b.hire_date);
+  const position = String(b.position || '').trim();
+  if (position.length > 80 || /[\x00-\x1f\x7f]/.test(position)) bad('직책은 80자 이내로 입력하세요.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const request = db.prepare('SELECT * FROM signup_requests WHERE id=?').get(id);
+    if (!request) throw new HttpError(404, '가입 신청을 찾을 수 없습니다.');
+    if (db.prepare('SELECT 1 FROM users WHERE username=?').get(request.username))
+      bad('이미 사용 중인 아이디입니다.');
+    const result = db.prepare(`INSERT INTO users
+      (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
+      VALUES (?,?,'staff',? ,?,'active',?,?,?,?,?,?)`).run(
+      request.username, request.name, position, hireDate,
+      L.get('work_start'), L.get('work_end'), L.get('work_days'), Number(L.get('annual_default')),
+      request.pw_salt, request.pw_hash);
+    const userId = Number(result.lastInsertRowid);
+    issueBadge(userId);
+    db.prepare('DELETE FROM signup_requests WHERE id=?').run(id);
+    L.audit(user, 'staff.signup-approve', 'user', userId, `${request.name} 가입 승인`);
+    db.exec('COMMIT');
+    return { id: userId };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function rejectSignup(user, id) {
+  if (!isManagerUp(user)) denied();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const request = db.prepare('SELECT username,name FROM signup_requests WHERE id=?').get(id);
+    if (!request) throw new HttpError(404, '가입 신청을 찾을 수 없습니다.');
+    db.prepare('DELETE FROM signup_requests WHERE id=?').run(id);
+    L.audit(user, 'staff.signup-reject', 'signup_request', id, `${request.name} 가입 거절`);
+    db.exec('COMMIT');
+    return { ok: true };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 /* ---------------------------- QR 배지 · 스캐너 ---------------------------- */
@@ -558,6 +647,7 @@ function auditLog(user, q) {
 module.exports = {
   HttpError, login, logout, userFromToken, publicUser, dashboard,
   listStaff, createStaff, updateStaff, changePassword,
+  registerSignup, listSignupRequests, approveSignup, rejectSignup,
   getBadge, rotateBadge, createScannerSession, scanAttendance, logoutScanner, revokeAllScannerSessions,
   listLeave, createLeave, listOvertime, createOvertime, decide, cancelRequest,
   listAttendance, checkIn, checkOut, upsertAttendance,

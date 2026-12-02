@@ -25,6 +25,16 @@ CREATE TABLE IF NOT EXISTS users (
   created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
+-- 직접 가입은 관리자 승인 전까지 로그인 가능한 직원 계정을 만들지 않는다.
+CREATE TABLE IF NOT EXISTS signup_requests (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  username   TEXT NOT NULL UNIQUE,
+  name       TEXT NOT NULL,
+  pw_salt    TEXT NOT NULL,
+  pw_hash    TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token      TEXT PRIMARY KEY,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
