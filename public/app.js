@@ -131,7 +131,7 @@ const MENU = [
 const NOTICES = [
   ['접수 환자 수는 <b>방문 건수</b> 기준입니다.', '한 사람이 한 달에 세 번 오면 3건으로 집계합니다.'],
   ['환자 지표는 치과 프로그램 CSV로 한 번에 올릴 수 있습니다.', '환자 운영지표 → 일별 입력 → CSV 업로드'],
-  ['출퇴근은 직원이 직접 기록하고 관리자가 수정합니다.', '수정 내용은 설정 → 변경 이력에 자동으로 남습니다.'],
+  ['직원은 개인 QR로 출퇴근을 기록합니다.', '갤럭시 카메라나 치과 PC 리더기에서 스캔합니다.'],
   ['연차는 반차 0.5일, 시간차는 시간 단위로 차감됩니다.', '기준 시간은 설정에서 바꿀 수 있습니다.'],
   ['급여관리는 1차 버전에 포함하지 않았습니다.', '권한 구조는 미리 분리해 두었습니다.'],
 ];
@@ -189,7 +189,7 @@ function renderShell() {
         <div id="view"></div>
       </main>
     </div>
-    <button class="fab" id="fabBtn" title="출퇴근 기록">${ICON.clock}</button>`;
+    <button class="fab" id="fabBtn" title="${isManager ? '출퇴근 기록' : '내 출퇴근 QR 보기'}">${ICON.clock}</button>`;
 
   $$('[data-page]').forEach((n) => { n.onclick = () => { S.page = n.dataset.page; render(); }; });
   $$('[data-group]').forEach((n) => {
@@ -200,7 +200,7 @@ function renderShell() {
     };
   });
   $('#logoutBtn').onclick = async () => { try { await api('POST', '/api/logout'); } catch {} logoutLocal(); };
-  $('#fabBtn').onclick = openCheckModal;
+  $('#fabBtn').onclick = openAttendanceAction;
   renderNotice();
 }
 
@@ -235,9 +235,10 @@ function tile(label, value, unit, deltaHtml) {
 }
 
 async function openCheckModal() {
+  if (S.me.role === 'staff') return showStaffBadge(S.me);
   let att = null;
   try { att = (await api('GET', `/api/attendance?month=${todayStr().slice(0, 7)}`)).find((a) => a.work_date === todayStr() && a.user_id === S.me.id) || null; } catch {}
-  const close = modal('오늘 출퇴근 기록', `
+  const close = modal('관리자 출퇴근 예외 기록', `
     <div class="grid g2" style="margin-bottom:16px">
       ${tile('출근', att && att.actual_in ? att.actual_in : '–')}
       ${tile('퇴근', att && att.actual_out ? att.actual_out : '–')}
@@ -245,7 +246,7 @@ async function openCheckModal() {
     ${att && att.late_minutes > 0 ? `<div class="note" style="margin-bottom:14px">오늘 <b class="hi">${att.late_minutes}분</b> 지각으로 기록되었습니다.${att.excused ? ' (예외 처리됨)' : ''}</div>` : ''}
     <div class="row">
       <button type="button" class="btn yellow" id="mCi" ${att && att.actual_in ? 'disabled' : ''}>출근하기</button>
-      <button type="button" class="btn ghost" id="mCo" ${!att || !att.actual_in ? 'disabled' : ''}>퇴근하기</button>
+      <button type="button" class="btn ghost" id="mCo" ${!att || !att.actual_in || att.actual_out ? 'disabled' : ''}>퇴근하기</button>
     </div>`, async (_, c) => c());
   $('.modal-actions').style.display = 'none';
   const run = async (path, label) => {
@@ -254,6 +255,11 @@ async function openCheckModal() {
   };
   $('#mCi').onclick = () => run('/api/attendance/check-in', '출근');
   $('#mCo').onclick = () => run('/api/attendance/check-out', '퇴근');
+}
+
+function openAttendanceAction() {
+  if (S.me.role === 'staff') return showStaffBadge(S.me);
+  return openCheckModal();
 }
 
 async function render() {
@@ -381,7 +387,7 @@ const PAGES = {
       <div class="card">
         <div class="head"><h3>근태 현황</h3><div class="spacer"></div>
           <span style="color:#8a9099;font-size:13px">오늘 ${d.today}</span></div>
-        <p class="sub-desc">출퇴근은 직원이 직접 기록하고, 관리자가 예외 상황을 수정합니다.</p>
+        <p class="sub-desc">직원은 개인 QR을 치과 스캔 기기에 보여 출퇴근을 기록합니다. 관리자는 예외 상황을 수정합니다.</p>
         <div class="subcards g3">
           <div class="subcard">
             <div class="t">초과근무 합계</div>
@@ -398,8 +404,8 @@ const PAGES = {
           <div class="subcard">
             <div class="t">오늘 내 출퇴근</div>
             <div class="big">출근 <b>${a && a.actual_in ? a.actual_in : '–'}</b> <span style="color:#d9dce1">|</span> 퇴근 <b>${a && a.actual_out ? a.actual_out : '–'}</b></div>
-            ${a && a.late_minutes > 0 && !a.excused ? `<div class="foot"><span class="hi">${a.late_minutes}분 지각</span>으로 기록되었습니다</div>` : '<div class="foot">기록하면 지각 여부가 자동 계산됩니다</div>'}
-            <button class="btn-y" id="ciBtn" ${a && a.actual_in ? 'disabled' : ''}>${a && a.actual_in ? (a.actual_out ? '오늘 기록 완료' : '퇴근하기') : '출근하기'}</button>
+            ${a && a.late_minutes > 0 && !a.excused ? `<div class="foot"><span class="hi">${a.late_minutes}분 지각</span>으로 기록되었습니다</div>` : '<div class="foot">QR 스캔 시 지각 여부가 자동 계산됩니다</div>'}
+            <button class="btn-y" id="ciBtn">${S.me.role === 'staff' ? '내 출퇴근 QR 보기' : '관리자 예외 기록'}</button>
           </div>
         </div>
       </div>
@@ -459,7 +465,7 @@ const PAGES = {
     const goStats = $('#goStats');
     goStats.onclick = () => { S.page = S.me.role === 'staff' ? 'attendance' : 'stats-daily'; render(); };
     if (S.me.role === 'staff') goStats.textContent = '연차 신청하기';
-    $('#ciBtn').onclick = openCheckModal;
+    $('#ciBtn').onclick = openAttendanceAction;
   },
 
   /* ------------------------------ 직원 관리 ------------------------------ */
@@ -483,7 +489,7 @@ const PAGES = {
       <div class="card">
         <div class="head"><h3>직원 목록</h3><div class="spacer"></div>
           <span style="color:#8a9099;font-size:13px">재직 · 휴직 · 퇴사 전체 ${rows.length}명</span>
-          ${canManage ? '<button class="btn yellow" id="addBtn" style="width:auto">＋ 직원 등록</button>' : ''}</div>
+          ${canManage ? '<a class="btn ghost" href="/scanner" target="_blank" rel="noopener">출퇴근 스캔 화면</a><button class="btn bad" id="revokeScanners" type="button">모든 스캔 기기 연결 해제</button><button class="btn yellow" id="addBtn" style="width:auto">＋ 직원 등록</button>' : ''}</div>
         <p class="sub-desc">이름 · 직책 · 입사일 · 근무 상태와 기본 근무시간을 관리합니다. 등록하면 바로 로그인 계정이 만들어집니다.</p>
         <div class="table-wrap"><table>
         <thead><tr>
@@ -502,6 +508,7 @@ const PAGES = {
           <td>${weekdayLabel(u.work_days)}</td>
           <td class="num">${u.leave.remain} / ${u.leave.total}일</td>
           <td class="num">
+            ${u.status === 'active' ? `<button class="btn ghost sm" data-badge="${u.id}">출퇴근 QR</button>` : ''}
             ${canEdit(u) ? `<button class="btn ghost sm" data-edit="${u.id}">수정</button>` : ''}
             ${canReset(u) ? `<button class="btn ghost sm" data-pw="${u.id}">비밀번호</button>` : ''}
             ${canEdit(u) && u.status === 'active' && u.id !== S.me.id ? `<button class="btn ghost sm" data-quit="${u.id}" data-name="${esc(u.name)}">퇴사</button>` : ''}
@@ -514,6 +521,16 @@ const PAGES = {
       </div>`;
 
     if (canManage) $('#addBtn').onclick = () => staffForm(null);
+    if (canManage) $('#revokeScanners').onclick = async () => {
+      if (!confirm('모든 갤럭시·PC 스캔 기기의 연결을 해제할까요? 각 기기를 관리자 계정으로 다시 연결해야 합니다.')) return;
+      try {
+        await api('POST', '/api/scanner/revoke-all');
+        toast('모든 스캔 기기의 연결을 해제했습니다.');
+      } catch (err) { toast(err.message, true); }
+    };
+    $$('[data-badge]').forEach((b) => {
+      b.onclick = () => showStaffBadge(rows.find((u) => u.id === Number(b.dataset.badge)));
+    });
     $$('[data-quit]').forEach((b) => {
       b.onclick = () => modal(`${b.dataset.name} 퇴사 처리`, `
         <div class="note" style="margin-bottom:14px">
@@ -644,7 +661,7 @@ const PAGES = {
 
   /* --------------------------- 지각 · 출퇴근 --------------------------- */
   async attendance(view) {
-    setTitle('지각 · 출퇴근', '직원이 직접 출퇴근을 기록하고, 관리자가 예외 상황을 수정합니다. 수정 내용은 변경 이력에 남습니다.');
+    setTitle('지각 · 출퇴근', '직원은 개인 QR을 스캔해 기록하고, 관리자가 예외 상황을 수정합니다. 수정 내용은 변경 이력에 남습니다.');
     const [rows, staff, settings] = await Promise.all([
       api('GET', `/api/attendance?month=${S.month}`),
       api('GET', '/api/staff'),
@@ -839,7 +856,7 @@ const PAGES = {
           <tbody>
             <tr><td><span class="tag owner">원장</span></td><td>전체 조회, 승인, 직원·설정 수정, 통계</td></tr>
             <tr><td><span class="tag manager">관리자</span></td><td>직원·근태·환자 지표 입력 및 관리 (설정 변경 불가)</td></tr>
-            <tr><td><span class="tag staff">직원</span></td><td>본인 근태 조회, 출퇴근 기록, 연차·초과근무 신청</td></tr>
+            <tr><td><span class="tag staff">직원</span></td><td>본인 근태 조회, 개인 QR 출퇴근 기록, 연차·초과근무 신청</td></tr>
           </tbody>
         </table></div>
       </div>`;
@@ -971,12 +988,81 @@ function staffForm(u) {
       data.work_days = wd.join(',');
       delete data.wd;
       if (u && u.role === 'owner' && S.me.role !== 'owner') delete data.role;
+      let created = null;
       if (u) await api('PUT', `/api/staff/${u.id}`, data);
-      else await api('POST', '/api/staff', data);
+      else created = await api('POST', '/api/staff', data);
       close();
       toast(u ? '직원 정보를 수정했습니다.' : `${data.name} 직원을 등록했습니다.`);
-      render();
+      await render();
+      if (created) showStaffBadge({ id: created.id, name: data.name });
     });
+}
+
+async function showStaffBadge(u) {
+  if (!u) return;
+  let badge;
+  try { badge = await api('GET', `/api/staff/${u.id}/badge`); }
+  catch (err) { toast(err.message, true); return; }
+
+  const close = modal(`${u.name} 출퇴근 QR`, `
+    <div class="badge-panel">
+      <img id="badgeImage" alt="${esc(u.name)} 출퇴근 QR 코드" />
+      <p><b>${esc(u.name)}</b> 직원의 출퇴근 전용 QR입니다.</p>
+      <p class="badge-issued" id="badgeIssued"></p>
+    </div>
+    <div class="note badge-note">QR을 출력하거나 직원 휴대폰에 저장해 사용하세요. 다른 사람이 이 QR을 촬영하면 대신 출퇴근을 찍을 수 있으므로 공유하지 마세요.</div>
+    <div class="badge-actions">
+      <button type="button" class="btn ghost" id="badgeDownload">이미지 저장</button>
+      <button type="button" class="btn ghost" id="badgePrint">인쇄</button>
+      <button type="button" class="btn bad" id="badgeRotate">QR 새로 발급</button>
+      <button type="button" class="btn ghost" id="badgeClose">닫기</button>
+    </div>`, () => {});
+  $('.modal-actions').style.display = 'none';
+  $('#badgeClose').onclick = close;
+
+  const image = $('#badgeImage');
+  const issued = $('#badgeIssued');
+  const setBadge = (next) => {
+    badge = next;
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(next.svg)}`;
+    issued.textContent = `발급: ${next.issued_at || '오늘'}`;
+  };
+  setBadge(badge);
+
+  $('#badgeDownload').onclick = () => {
+    const link = document.createElement('a');
+    link.href = image.src;
+    link.download = `출퇴근-QR-${u.id}.svg`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  };
+  $('#badgePrint').onclick = () => {
+    const popup = window.open('', '_blank');
+    if (!popup) return toast('팝업 차단을 해제한 뒤 다시 인쇄해 주세요.', true);
+    popup.document.title = `${u.name} 출퇴근 QR`;
+    const style = popup.document.createElement('style');
+    style.textContent = 'body{font-family:sans-serif;text-align:center;padding:36px}img{width:270px;height:270px;display:block;margin:28px auto}p{font-size:20px;font-weight:700}small{color:#555}';
+    const title = popup.document.createElement('p');
+    title.textContent = `${u.name} 출퇴근 QR`;
+    const qr = popup.document.createElement('img');
+    qr.alt = '출퇴근 QR';
+    const note = popup.document.createElement('small');
+    note.textContent = '개인 QR입니다. 다른 사람과 공유하지 마세요.';
+    popup.document.head.append(style);
+    popup.document.body.append(title, qr, note);
+    qr.onload = () => popup.print();
+    qr.src = image.src;
+  };
+  $('#badgeRotate').onclick = async () => {
+    if (!confirm('QR을 새로 발급하면 기존에 인쇄하거나 저장한 QR은 바로 사용할 수 없습니다. 계속할까요?')) return;
+    try {
+      const next = await api('POST', `/api/staff/${u.id}/badge/rotate`);
+      setBadge(next);
+      toast('새 QR을 발급했습니다. 이전 QR은 사용할 수 없습니다.');
+    } catch (err) { toast(err.message, true); }
+  };
+  return close;
 }
 
 function attendanceForm(staff, a) {

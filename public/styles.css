@@ -176,6 +176,7 @@ td b { font-weight: 700; }
   padding: 10px 17px; cursor: pointer; font-weight: 700; letter-spacing: -.02em;
 }
 .btn:hover { background: #303239; }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .btn.yellow { background: var(--brand); color: var(--on-brand); }
 .btn.yellow:hover { background: var(--brand-dark); }
 .btn.ghost { background: #fff; color: var(--text); border: 1px solid var(--line-strong); font-weight: 600; }
@@ -234,6 +235,13 @@ textarea { min-height: 70px; resize: vertical; }
 .modal { background: #fff; border-radius: 20px; padding: 26px 26px 22px; width: 100%; max-width: 540px; max-height: 88vh; overflow: auto; }
 .modal h3 { font-size: 19px; margin-bottom: 18px; letter-spacing: -.04em; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+
+.badge-panel { text-align: center; padding: 18px 12px 12px; border: 1px solid var(--line); border-radius: var(--r-sub); }
+.badge-panel img { display: block; width: min(100%, 280px); aspect-ratio: 1; margin: 0 auto 16px; }
+.badge-panel p { margin: 4px 0; }
+.badge-panel .badge-issued { color: var(--muted); font-size: 12px; }
+.badge-note { margin: 14px 0; }
+.badge-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
 
 .fab {
   position: fixed; right: 24px; bottom: 24px; width: 58px; height: 58px; border-radius: 50%;

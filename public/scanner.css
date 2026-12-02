@@ -1,0 +1,35 @@
+.scanner-shell { max-width: 1050px; margin: 0 auto; padding: 28px 20px 50px; }
+.scanner-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.scanner-brand { display: flex; gap: 13px; align-items: center; }
+.scanner-brand img { width: 44px; height: 44px; object-fit: contain; }
+.scanner-brand h1 { font-size: 19px; }
+.scanner-brand p { margin: 0; color: var(--muted); font-size: 13px; }
+.station-status { flex: 0 0 auto; background: #edf0f5; color: #59616d; border-radius: 99px; padding: 6px 12px; font-size: 12px; font-weight: 700; }
+.station-status.ready { background: #e6f7ee; color: #0f8752; }
+.scanner-card h2 { font-size: 20px; margin-bottom: 6px; }
+.scanner-card p { color: var(--muted); margin: 0 0 20px; }
+.scanner-card { height: 100%; }
+#setupSection { max-width: 480px; margin: 56px auto 0; }
+.scanner-wide { width: 100%; }
+.scanner-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: stretch; }
+.scanner-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.scanner-heading p { margin-bottom: 14px; }
+.camera-viewport { width: 100%; min-height: 280px; border-radius: 14px; background: #1b1d22; color: #bbc1cb; display: grid; place-items: center; overflow: hidden; text-align: center; padding: 12px; }
+.camera-viewport video { width: 100% !important; max-height: 430px; object-fit: cover; }
+.scanner-help { margin: 12px 0 0 !important; font-size: 12px; line-height: 1.6; }
+.camera-rearm { margin-top: 12px; }
+.scan-result { min-height: 86px; margin-top: 16px; padding: 20px; border-radius: 16px; background: #fff; box-shadow: var(--shadow); display: grid; place-items: center; text-align: center; font-size: 19px; font-weight: 800; }
+.scan-result.success { background: #e6f7ee; color: #087f49; }
+.scan-result.error { background: #fff0f0; color: #b42328; }
+.scan-result small { display: block; font-size: 14px; font-weight: 500; margin-top: 3px; }
+.scanner-disconnect { display: block; background: none; border: 0; color: var(--muted); text-decoration: underline; margin: 22px auto 0; cursor: pointer; }
+#readerInput { font-size: 18px; letter-spacing: .02em; }
+[hidden] { display: none !important; }
+@media (max-width: 760px) {
+  .scanner-shell { padding: 18px 14px 38px; }
+  .scanner-header { margin-bottom: 18px; }
+  .scanner-grid { grid-template-columns: 1fr; }
+  .scanner-card { padding: 20px 18px; }
+  .camera-viewport { min-height: 260px; }
+  .scanner-heading .btn { width: 100%; }
+}

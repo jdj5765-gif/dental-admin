@@ -2,13 +2,14 @@
 /**
  * 예시(데모) 데이터를 전부 지우고, 로그인용 원장 계정 하나만 남깁니다.
  *   node clear-demo.js
- * 지우는 대상: 환자 운영지표 · 근태 · 연차 · 초과근무 · 변경 이력 · 세션 · 원장 외 모든 계정
+ * 지우는 대상: 환자 운영지표 · 근태 · QR 배지/스캔/기기 연결 · 연차 · 초과근무 · 변경 이력 · 세션 · 원장 외 모든 계정
  * 남기는 것  : 설정값(치과 이름, 기본 근무시간 등)과 원장 계정 1개
  */
 const { db } = require('./db.js');
 
 const before = {};
-const tables = ['patient_stats', 'attendance', 'leave_requests', 'overtime_requests', 'audit_log', 'sessions', 'users'];
+const tables = ['patient_stats', 'attendance', 'attendance_badges', 'attendance_scans',
+  'scanner_sessions', 'leave_requests', 'overtime_requests', 'audit_log', 'sessions', 'users'];
 for (const t of tables) before[t] = db.prepare(`SELECT COUNT(*) c FROM ${t}`).get().c;
 
 // 원장 계정 하나만 남긴다 (없으면 만든다)
@@ -23,7 +24,8 @@ if (!owner) {
 }
 
 db.exec('PRAGMA foreign_keys = OFF;');
-for (const t of ['patient_stats', 'attendance', 'leave_requests', 'overtime_requests', 'audit_log', 'sessions']) {
+for (const t of ['patient_stats', 'attendance', 'attendance_badges', 'attendance_scans',
+  'scanner_sessions', 'leave_requests', 'overtime_requests', 'audit_log', 'sessions']) {
   db.prepare(`DELETE FROM ${t}`).run();
 }
 db.prepare('DELETE FROM users WHERE id != ?').run(owner.id);

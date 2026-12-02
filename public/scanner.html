@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>닥터배치과 출퇴근 스캔</title>
+  <link rel="icon" href="/logo.png" type="image/png" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/scanner.css" />
+  <script src="/vendor/html5-qrcode.min.js" defer></script>
+  <script src="/scanner.js" defer></script>
+</head>
+<body>
+  <main class="scanner-shell">
+    <header class="scanner-header">
+      <div class="scanner-brand"><img src="/logo.png" alt="" /><div><h1>닥터배치과</h1><p>출퇴근 QR 스캔</p></div></div>
+      <span id="stationStatus" class="station-status">기기 연결 전</span>
+    </header>
+
+    <section id="setupSection" class="card scanner-card">
+      <h2>스캔 기기 연결</h2>
+      <p>원장 또는 관리자 계정으로 한 번 로그인하면 이 기기에는 출퇴근 스캔 권한만 저장됩니다.</p>
+      <form id="setupForm">
+        <label class="field"><span>관리자 아이디</span><input name="username" autocomplete="username" required /></label>
+        <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
+        <button class="btn yellow scanner-wide" type="submit">기기 연결하기</button>
+      </form>
+      <p class="scanner-help">갤럭시와 치과 컴퓨터 모두 이 주소의 스캔 화면을 사용할 수 있습니다.</p>
+    </section>
+
+    <section id="workSection" hidden>
+      <div class="scanner-grid">
+        <div class="card scanner-card">
+          <div class="scanner-heading"><div><h2>갤럭시 카메라</h2><p>직원의 개인 QR을 카메라에 보여 주세요.</p></div><button id="cameraButton" class="btn yellow" type="button">카메라 켜기</button></div>
+          <div id="cameraViewport" class="camera-viewport"><span>카메라를 켜면 이곳에 화면이 표시됩니다.</span></div>
+          <p id="cameraNotice" class="scanner-help"></p>
+          <button id="cameraRearmButton" class="btn ghost scanner-wide camera-rearm" type="button" hidden>같은 QR 다시 읽기 허용</button>
+        </div>
+        <div class="card scanner-card">
+          <h2>치과 PC QR 리더기</h2>
+          <p>USB 리더기를 연결하고 아래 입력창을 선택한 뒤 QR을 읽어 주세요. 스캐너의 Enter 전송을 켜면 자동으로 기록됩니다.</p>
+          <form id="readerForm" autocomplete="off">
+            <label class="field"><span>리더기 입력</span><input id="readerInput" name="code" type="text" spellcheck="false" autocomplete="off" placeholder="이곳을 선택하고 QR을 스캔" required /></label>
+            <button class="btn ghost scanner-wide" type="submit">입력한 QR 기록</button>
+          </form>
+          <p class="scanner-help">카메라와 USB 리더기는 같은 출퇴근 기록으로 연결됩니다.</p>
+        </div>
+      </div>
+      <div id="scanResult" class="scan-result" role="status" aria-live="polite">스캔 대기 중</div>
+      <button id="disconnectButton" class="scanner-disconnect" type="button">이 기기 연결 해제</button>
+    </section>
+  </main>
+</body>
+</html>

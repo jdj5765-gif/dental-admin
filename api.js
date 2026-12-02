@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
+const QRCode = require('qrcode');
 const { db, hashPassword, verifyPassword } = require('./db.js');
 const L = require('./lib.js');
 
@@ -144,8 +145,138 @@ function createStaff(user, b) {
     b.username, b.name, b.role || 'staff', b.position || '', b.hire_date, b.status || 'active',
     b.work_start || L.get('work_start'), b.work_end || L.get('work_end'),
     b.work_days || L.get('work_days'), Number(b.annual_total ?? L.get('annual_default')), salt, hash);
+  issueBadge(Number(r.lastInsertRowid));
   L.audit(user, 'staff.create', 'user', r.lastInsertRowid, `${b.name} (${b.role || 'staff'})`);
   return { id: Number(r.lastInsertRowid) };
+}
+
+/* ---------------------------- QR 배지 · 스캐너 ---------------------------- */
+
+function issueBadge(userId) {
+  // QR에는 계정 ID나 로그인 자격 증명 대신 출퇴근 전용 난수를 담는다.
+  const token = `DBA1.${crypto.randomBytes(32).toString('base64url')}`;
+  const issuedAt = new Date().toISOString();
+  db.prepare(`INSERT INTO attendance_badges (user_id,token,issued_at) VALUES (?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET token=excluded.token, issued_at=excluded.issued_at`)
+    .run(userId, token, issuedAt);
+  return { token, issued_at: issuedAt };
+}
+
+function badgeTarget(user, id) {
+  const target = db.prepare('SELECT id,name FROM users WHERE id=?').get(id);
+  if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
+  if (!isManagerUp(user) && user.id !== id) denied();
+  return target;
+}
+
+async function getBadge(user, id) {
+  const target = badgeTarget(user, id);
+  let badge = db.prepare('SELECT token,issued_at FROM attendance_badges WHERE user_id=?').get(id);
+  if (!badge) {
+    badge = issueBadge(id);
+    L.audit(user, 'badge.issue', 'user', id, `${target.name} 출퇴근 QR 발급`);
+  }
+  return {
+    svg: await QRCode.toString(badge.token, { type: 'svg', width: 256, margin: 2 }),
+    issued_at: badge.issued_at,
+  };
+}
+
+async function rotateBadge(user, id) {
+  const target = badgeTarget(user, id);
+  issueBadge(id);
+  L.audit(user, 'badge.rotate', 'user', id, `${target.name} 출퇴근 QR 재발급`);
+  return getBadge(user, id);
+}
+
+const scannerHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
+const localStamp = (now = new Date()) => ({
+  date: `${now.getFullYear()}-${L.pad(now.getMonth() + 1)}-${L.pad(now.getDate())}`,
+  time: `${L.pad(now.getHours())}:${L.pad(now.getMinutes())}`,
+});
+
+function createScannerSession(user) {
+  if (!isManagerUp(user)) denied();
+  const token = crypto.randomBytes(32).toString('base64url');
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 30 * 24 * 3600 * 1000).toISOString();
+  db.prepare(`INSERT INTO scanner_sessions (token_hash,created_by,created_at,expires_at)
+              VALUES (?,?,?,?)`).run(scannerHash(token), user.id, now.toISOString(), expiresAt);
+  L.audit(user, 'scanner.connect', 'scanner', '', '출퇴근 스캐너 연결');
+  return { token, expires_at: expiresAt };
+}
+
+function requireScanner(token) {
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token))
+    throw new HttpError(401, '스캐너 인증이 필요합니다.');
+  const session = db.prepare(`SELECT s.* FROM scanner_sessions s
+    JOIN users u ON u.id=s.created_by
+    WHERE s.token_hash=? AND u.status='active' AND u.role IN ('owner','manager')`)
+    .get(scannerHash(token));
+  if (!session || session.revoked_at || Date.parse(session.expires_at) <= Date.now())
+    throw new HttpError(401, '스캐너 연결이 만료되었습니다.');
+  return session;
+}
+
+function logoutScanner(token) {
+  requireScanner(token);
+  db.prepare('UPDATE scanner_sessions SET revoked_at=? WHERE token_hash=?')
+    .run(new Date().toISOString(), scannerHash(token));
+  L.audit(null, 'scanner.disconnect', 'scanner', '', '출퇴근 스캐너 연결 해제');
+  return { ok: true };
+}
+
+function revokeAllScannerSessions(user) {
+  if (!isManagerUp(user)) denied();
+  const now = new Date().toISOString();
+  const result = db.prepare(`UPDATE scanner_sessions SET revoked_at=?
+    WHERE revoked_at IS NULL AND expires_at>?`).run(now, now);
+  L.audit(user, 'scanner.revoke-all', 'scanner', '', `${result.changes}개 스캐너 연결 해제`);
+  return { ok: true, revoked: Number(result.changes) };
+}
+
+function scanAttendance(token, body) {
+  requireScanner(token);
+  const code = String(body.code || '').trim();
+  if (!/^DBA1\.[A-Za-z0-9_-]{43}$/.test(code)) bad('등록된 직원 QR이 아닙니다.');
+  const target = db.prepare(`SELECT u.* FROM attendance_badges b
+    JOIN users u ON u.id=b.user_id WHERE b.token=?`).get(code);
+  if (!target || target.status !== 'active') bad('사용할 수 없는 직원 QR입니다.');
+
+  const now = new Date();
+  const { date, time } = localStamp(now);
+  const scannedAt = now.toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const last = db.prepare(`SELECT scanned_at FROM attendance_scans
+      WHERE user_id=? ORDER BY id DESC LIMIT 1`).get(target.id);
+    if (last && now.getTime() - Date.parse(last.scanned_at) < 2 * 60 * 1000)
+      bad('방금 스캔했습니다. 2분 뒤 다시 시도하세요.');
+    const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(target.id, date);
+    let action;
+    if (!exist || !exist.actual_in) {
+      if (exist && exist.actual_out) bad('출퇴근 기록을 확인해 주세요.');
+      action = 'check-in';
+      const late = L.calcLate(target.work_start, time);
+      if (exist) db.prepare('UPDATE attendance SET actual_in=?,late_minutes=? WHERE id=?')
+        .run(time, late, exist.id);
+      else db.prepare(`INSERT INTO attendance (user_id,work_date,scheduled_in,actual_in,late_minutes)
+        VALUES (?,?,?,?,?)`).run(target.id, date, target.work_start, time, late);
+    } else {
+      if (exist.actual_out) bad('오늘 출퇴근 기록이 이미 완료되었습니다.');
+      action = 'check-out';
+      db.prepare('UPDATE attendance SET actual_out=? WHERE id=?').run(time, exist.id);
+    }
+    db.prepare('INSERT INTO attendance_scans (user_id,action,scanned_at) VALUES (?,?,?)')
+      .run(target.id, action, scannedAt);
+    L.audit(null, `attendance.qr.${action}`, 'attendance', `${target.id}/${date}`,
+      `${target.name} ${time} QR 스캔`);
+    db.exec('COMMIT');
+    return { action, name: target.name, date, time };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 function updateStaff(user, id, b) {
@@ -285,9 +416,9 @@ function listAttendance(user, q) {
     WHERE ${w.join(' AND ')} ORDER BY a.work_date DESC, u.name`).all(...p);
 }
 
-function checkIn(user, b) {
-  const date = b.work_date || L.today();
-  const time = b.time || L.nowTime();
+function checkIn(user) {
+  if (!isManagerUp(user)) denied();
+  const { date, time } = localStamp();
   const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, date);
   if (exist && exist.actual_in) bad('이미 출근 기록이 있습니다.');
   const late = L.calcLate(user.work_start, time);
@@ -298,11 +429,12 @@ function checkIn(user, b) {
   return { ok: true, time, late_minutes: late };
 }
 
-function checkOut(user, b) {
-  const date = b.work_date || L.today();
-  const time = b.time || L.nowTime();
+function checkOut(user) {
+  if (!isManagerUp(user)) denied();
+  const { date, time } = localStamp();
   const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, date);
   if (!exist || !exist.actual_in) bad('출근 기록이 먼저 필요합니다.');
+  if (exist.actual_out) bad('이미 퇴근 기록이 있습니다.');
   db.prepare('UPDATE attendance SET actual_out=? WHERE id=?').run(time, exist.id);
   L.audit(user, 'attendance.checkout', 'attendance', date, time);
   return { ok: true, time };
@@ -426,6 +558,7 @@ function auditLog(user, q) {
 module.exports = {
   HttpError, login, logout, userFromToken, publicUser, dashboard,
   listStaff, createStaff, updateStaff, changePassword,
+  getBadge, rotateBadge, createScannerSession, scanAttendance, logoutScanner, revokeAllScannerSessions,
   listLeave, createLeave, listOvertime, createOvertime, decide, cancelRequest,
   listAttendance, checkIn, checkOut, upsertAttendance,
   listStats, saveStat, importStats, monthlyStats,

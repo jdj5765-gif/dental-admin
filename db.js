@@ -3,7 +3,7 @@ const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
 const path = require('node:path');
 
-const db = new DatabaseSync(path.join(__dirname, 'data.db'));
+const db = new DatabaseSync(process.env.DENTAL_DB_PATH || path.join(__dirname, 'data.db'));
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
@@ -79,6 +79,29 @@ CREATE TABLE IF NOT EXISTS attendance (
   UNIQUE (user_id, work_date)
 );
 
+-- 직원 배지는 출퇴근 확인에만 사용한다. 로그인 권한은 담지 않는다.
+CREATE TABLE IF NOT EXISTS attendance_badges (
+  user_id   INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  token     TEXT NOT NULL UNIQUE,
+  issued_at TEXT NOT NULL
+);
+
+-- 스캐너 토큰은 일반 로그인 세션과 분리하고 해시만 저장한다.
+CREATE TABLE IF NOT EXISTS scanner_sessions (
+  token_hash TEXT PRIMARY KEY,
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS attendance_scans (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  action     TEXT NOT NULL CHECK (action IN ('check-in','check-out')),
+  scanned_at TEXT NOT NULL
+);
+
 -- 접수 환자 수 = 방문 건수 기준 (한 사람이 3번 방문 = 3건)
 CREATE TABLE IF NOT EXISTS patient_stats (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,6 +139,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_att_date   ON attendance(work_date);
+CREATE INDEX IF NOT EXISTS idx_att_scan_user ON attendance_scans(user_id, scanned_at);
 CREATE INDEX IF NOT EXISTS idx_leave_user ON leave_requests(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_ot_user    ON overtime_requests(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_stats_date ON patient_stats(stat_date);
