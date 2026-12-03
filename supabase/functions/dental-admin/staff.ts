@@ -31,13 +31,13 @@ function staffFields(input: any, defaults?: User) {
     work_days: workDays(input?.work_days ?? defaults?.work_days ?? '1,2,3,4,5'),
   };
 }
-export async function listStaff(actor: User, all = false) {
+export async function listStaff(actor: User, all = false, yearInput?: unknown) {
   const rows = canViewAll(actor)
     ? all
       ? await sql`select * from dental_hr.users order by role,name`
       : await sql`select * from dental_hr.users where status<>'resigned' order by role,name`
     : await sql`select * from dental_hr.users where id=${actor.id}`;
-  const year = today().slice(0, 4);
+  const year = yearInput ? validYear(yearInput) : today().slice(0, 4);
   return Promise.all(rows.map(async (row: any) => ({
     ...userPublic(row), created_at: row.created_at,
     schedule_configured: (await sql`select count(*)::integer as n from dental_hr.staff_weekly_schedules
@@ -117,7 +117,7 @@ export async function changePassword(actor: User, idInput: unknown, input: any) 
   return sql.begin(async (tx: any) => {
     await tx`update dental_hr.users set pw_salt=${credential.salt},
       pw_hash=${credential.hash},pw_iterations=${credential.iterations},
-      must_change_password=false where id=${id}`;
+      must_change_password=${!self} where id=${id}`;
     await tx`delete from dental_hr.sessions where user_id=${id}`;
     await tx`update dental_hr.scanner_sessions set revoked_at=now()
       where created_by=${id} and revoked_at is null`;
@@ -235,6 +235,18 @@ export async function putWeeklySchedule(actor: User, idInput: unknown, input: an
     return {weekday,is_workday:d.is_workday,work_start:start,work_end:end};
   });
   await sql.begin(async (tx: any)=>{
+    const existing=await tx`select weekday,is_workday,work_start,work_end
+      from dental_hr.staff_weekly_schedules where user_id=${id} order by weekday for update`;
+    const unchanged=existing.length===7 && normalized.every((d:any)=>{
+      const old=existing.find((r:any)=>Number(r.weekday)===d.weekday);
+      return old && Boolean(old.is_workday)===d.is_workday &&
+        String(old.work_start||'')===String(d.work_start||'') &&
+        String(old.work_end||'')===String(d.work_end||'');
+    });
+    if (unchanged) return;
+    const leave=await tx`select id from dental_hr.leave_requests where user_id=${id}
+      and (status='pending' or (status='approved' and end_date>=${today()})) limit 1`;
+    if (leave[0]) bad('신청 또는 승인된 연차가 있습니다. 근무표 변경 전에 해당 연차를 확인하세요.');
     await tx`delete from dental_hr.staff_weekly_schedules where user_id=${id}`;
     for (const d of normalized) await tx`insert into dental_hr.staff_weekly_schedules
       (user_id,weekday,is_workday,work_start,work_end)

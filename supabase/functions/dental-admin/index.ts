@@ -16,7 +16,7 @@ import {
   auditLog, clinicHours, deleteHoliday, deleteOverride, getSchedule, getSettings,
   putSettings, saveHoliday, saveOverride,
 } from './settings.ts';
-import { HttpError, numberId } from './utils.ts';
+import { beforePasswordChangeAllowed, HttpError, numberId } from './utils.ts';
 
 const SITE_ORIGIN = 'https://doctor-bae-hr.jdj5765.chatgpt.site';
 function headers(origin: string | null): Headers {
@@ -70,9 +70,8 @@ async function route(req: Request, url: URL) {
   if (!user) throw new HttpError(401, '로그인이 필요합니다.');
   const segments = path.split('/').filter(Boolean);
   const id = segments[2] && /^\d+$/.test(segments[2]) ? numberId(segments[2]) : 0;
-  const passwordPath = method === 'POST' && segments[1] === 'staff' && id === user.id &&
-    segments[3] === 'password' && segments.length === 4;
-  if (user.must_change_password && !passwordPath && !(method === 'POST' && path === '/api/logout'))
+  if (user.must_change_password &&
+      !beforePasswordChangeAllowed(method,path,id,user.id,segments))
     throw new HttpError(403, '첫 로그인에서는 비밀번호를 먼저 변경하세요.');
 
   const input = method === 'GET' || method === 'DELETE' ? {} : await body(req);
@@ -82,7 +81,8 @@ async function route(req: Request, url: URL) {
     case 'POST /api/scanner/revoke-all': return revokeScanners(user);
     case 'GET /api/me': return { user, canApprove: await canApprove(user) };
     case 'GET /api/dashboard': return dashboard(user,url.searchParams.get('month'));
-    case 'GET /api/staff': return listStaff(user,url.searchParams.get('all')==='1');
+    case 'GET /api/staff': return listStaff(user,url.searchParams.get('all')==='1',
+      url.searchParams.get('year'));
     case 'POST /api/staff': return createStaff(user,input);
     case 'GET /api/signup-requests': return signupRequests(user);
     case 'GET /api/leave': return listLeave(user,url.searchParams);

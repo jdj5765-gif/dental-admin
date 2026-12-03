@@ -108,6 +108,7 @@ create table dental_hr.holiday_years (
   fetched_at timestamptz,
   import_count integer not null default 0,
   provisional boolean not null default false,
+  ever_reviewed boolean not null default false,
   reviewed_by bigint references dental_hr.users(id) on delete set null,
   reviewed_at timestamptz
 );

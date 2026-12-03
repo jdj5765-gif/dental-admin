@@ -1,6 +1,7 @@
 import { sql } from './db.ts';
+import { previousShiftEligible } from './reconcile.ts';
 import {
-  bad, dayRange, durationMinutes, kstStamp, minutes, shiftDate, validDate,
+  bad, dayRange, durationMinutes, kstStamp, shiftDate, validDate,
   weekday, type User,
 } from './utils.ts';
 
@@ -48,6 +49,7 @@ export async function leaveDays(user: User, type: string, start: string, end: st
   if (type === 'half_am' || type === 'half_pm' || type === 'hourly') {
     if (dates.length !== 1) bad('반차와 시간차는 하루만 신청할 수 있습니다.');
     const schedule = await scheduleFor(user, start, db);
+    await requireStaffSchedule(user,schedule,db);
     if (!schedule.is_workday) bad('근무일이 아닙니다. 날짜를 확인하세요.');
     if (type === 'hourly') {
       const duration = durationMinutes(schedule.work_start!, schedule.work_end!);
@@ -59,7 +61,11 @@ export async function leaveDays(user: User, type: string, start: string, end: st
   }
   if (type !== 'annual') bad('연차 종류를 확인하세요.');
   let total = 0;
-  for (const date of dates) if ((await scheduleFor(user, date, db)).is_workday) total++;
+  for (const date of dates) {
+    const schedule=await scheduleFor(user,date,db);
+    await requireStaffSchedule(user,schedule,db);
+    if (schedule.is_workday) total++;
+  }
   return total;
 }
 export function scheduledStartAt(date: string, time: string): Date {
@@ -82,18 +88,15 @@ export async function requireStaffSchedule(user: User, schedule: WorkSchedule, d
   if (Number(rows[0].n)!==7) bad('직원 요일별 근무표를 먼저 저장하세요.');
 }
 export async function scanWorkDate(user: User, at = new Date(), db: any = sql) {
-  const { date, time } = kstStamp(at);
+  const { date } = kstStamp(at);
   const previous = shiftDate(date, -1);
   const yesterday = await scheduleFor(user, previous, db);
   if (yesterday.is_workday) {
     const open = await db`select actual_in,actual_out from dental_hr.attendance
       where user_id=${user.id} and work_date=${previous}`;
-    const elapsed = (at.getTime()-scheduledStartAt(previous,yesterday.work_start!).getTime())/60000;
-    const endMinutes = minutes(yesterday.work_end!);
-    if ((open[0]?.actual_in && !open[0]?.actual_out && elapsed >= 0 &&
-         elapsed <= (yesterday.overnight ? 24*60 : 18*60)) ||
-        (yesterday.overnight && elapsed >= 0 && elapsed <= 24*60 &&
-         minutes(time) <= endMinutes + 60))
+    if (previousShiftEligible(scheduledStartAt(previous,yesterday.work_start!),
+      scheduledEndAt(yesterday)!,at,Boolean(open[0]?.actual_in && !open[0]?.actual_out),
+      yesterday.overnight))
       return { date: previous, schedule: yesterday };
   }
   return { date, schedule: await scheduleFor(user, date, db) };

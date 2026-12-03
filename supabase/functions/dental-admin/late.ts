@@ -22,15 +22,21 @@ export async function listLateReviews(actor: User, query: URLSearchParams) {
   const userId=canViewAll(actor) && wanted ? numberId(wanted) : actor.id;
   const rows=canViewAll(actor) && !wanted
     ? await sql`select r.*,a.user_id,a.work_date,a.scheduled_in,a.actual_in,
-      a.late_minutes,a.late_reason,a.excused,u.name,u.position
+      a.late_minutes,a.late_reason,a.excused,a.note as attendance_note,
+      u.name,u.position,m.name as manager_name,f.name as final_name
       from dental_hr.late_reviews r join dental_hr.attendance a on a.id=r.attendance_id
       join dental_hr.users u on u.id=a.user_id
+      left join dental_hr.users m on m.id=r.manager_confirmed_by
+      left join dental_hr.users f on f.id=r.final_confirmed_by
       where a.work_date>=${bounds.start} and a.work_date<${bounds.end}
       order by a.work_date desc,u.name`
     : await sql`select r.*,a.user_id,a.work_date,a.scheduled_in,a.actual_in,
-      a.late_minutes,a.late_reason,a.excused,u.name,u.position
+      a.late_minutes,a.late_reason,a.excused,a.note as attendance_note,
+      u.name,u.position,m.name as manager_name,f.name as final_name
       from dental_hr.late_reviews r join dental_hr.attendance a on a.id=r.attendance_id
       join dental_hr.users u on u.id=a.user_id
+      left join dental_hr.users m on m.id=r.manager_confirmed_by
+      left join dental_hr.users f on f.id=r.final_confirmed_by
       where a.work_date>=${bounds.start} and a.work_date<${bounds.end}
         and a.user_id=${userId} order by a.work_date desc,u.name`;
   return rows.map((r:any)=>rowDate(r,'work_date'));

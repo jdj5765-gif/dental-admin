@@ -14,6 +14,13 @@ export type User = {
 export const managerUp = (u: User) => u.role === 'owner' || u.role === 'manager';
 export const canViewAll = (u: User) => managerUp(u);
 export const owner = (u: User) => u.role === 'owner';
+export function beforePasswordChangeAllowed(method: string, path: string,
+  targetId: number, userId: number, segments: string[]) {
+  return method==='GET' && path==='/api/me' ||
+    method==='POST' && path==='/api/logout' ||
+    method==='POST' && segments[1]==='staff' && targetId===userId &&
+      segments[3]==='password' && segments.length===4;
+}
 export type ApprovalPath = 'two_stage' | 'owner_only' | 'none';
 export function approvalPath(u: User): ApprovalPath {
   return u.role === 'owner' ? 'none' : u.role === 'manager' ? 'owner_only' : 'two_stage';
