@@ -699,21 +699,37 @@ const PAGES = {
               ? r.approval_path === 'owner_only' ? '대표원장 확인 대기' : r.manager_confirmed_by ? '대표원장 최종 대기' : '실장 확인 대기'
               : STATUS_NAME[r.status]}</span></td>
             <td>${esc(r.decider || '-')}</td>
-            <td class="num">${actionButtons('overtime', r)}</td>
+            <td class="num">${actionButtons('overtime', r)}
+              ${canManageClinic() && ['approved', 'recorded'].includes(r.status)
+                ? `<button class="btn ghost sm" data-ot-edit="${r.id}">기록 수정</button>` : ''}</td>
           </tr>`).join('') || '<tr><td colspan="8" class="empty">내역이 없습니다.</td></tr>'}</tbody>
         </table></div>
       </div>`;
     bindMonth();
     bindDecide();
-    if ($('#newBtn')) $('#newBtn').onclick = () => modal('초과근무 신청', `
-      ${canManageClinic() ? `<label class="field"><span>직원</span><select name="user_id">${staff.map((s) => `<option value="${s.id}" ${s.id === S.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
-      <label class="field"><span>날짜</span><input name="work_date" type="date" value="${todayStr()}" required /></label>
+    const overtimeForm = (row) => modal(row ? '초과근무 기록 수정' : '초과근무 신청', `
+      ${row ? `<p class="sub-desc">확정된 기록을 수정하면 기존 승인이 초기화되고 새 승인 절차가 시작됩니다.</p>
+        <label class="field"><span>직원</span><input value="${esc(row.name)}" readonly /></label>
+        <input type="hidden" name="user_id" value="${row.user_id}" />`
+        : canManageClinic() ? `<label class="field"><span>직원</span><select name="user_id">${staff.map((s) => `<option value="${s.id}" ${s.id === S.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+      <label class="field"><span>날짜</span><input name="work_date" type="date" value="${esc(row?.work_date || todayStr())}" required ${row ? 'readonly' : ''} /></label>
       <div class="row">
-        <label class="field"><span>시작</span><input name="start_time" type="time" value="18:00" required /></label>
-        <label class="field"><span>종료</span><input name="end_time" type="time" value="20:00" required /></label>
+        <label class="field"><span>시작</span><input name="start_time" type="time" value="${esc(row?.start_time || '18:00')}" required /></label>
+        <label class="field"><span>종료</span><input name="end_time" type="time" value="${esc(row?.end_time || '20:00')}" required /></label>
       </div>
-      <label class="field"><span>사유</span><input name="reason" placeholder="예: 임플란트 수술 보조" /></label>`,
-      async (data, close) => { const r = await api('POST', '/api/overtime', data); close(); toast(`신청 완료 (${hm(r.minutes)})`); render(); });
+      <label class="field"><span>사유</span><input name="reason" value="${esc(row?.reason || '')}" placeholder="예: 임플란트 수술 보조" /></label>`,
+    async (data, close) => {
+      if (row) {
+        if (!confirm('기존 초과근무 확정을 취소하고 수정 기록으로 다시 승인받을까요?')) return;
+        data.confirm_correction = true;
+      }
+      const result = await api('POST', '/api/overtime', data);
+      close(); toast(`${row ? '수정' : '신청'} 완료 (${hm(result.minutes)})`); render();
+    });
+    if ($('#newBtn')) $('#newBtn').onclick = () => overtimeForm(null);
+    $$('[data-ot-edit]').forEach((button) => {
+      button.onclick = () => overtimeForm(rows.find((row) => row.id === Number(button.dataset.otEdit)));
+    });
   },
 
   /* -------------------------- 근무 일정 · 휴무일 -------------------------- */
@@ -1035,7 +1051,7 @@ const PAGES = {
           <thead><tr><th>역할</th><th>권한 범위</th></tr></thead>
           <tbody>
             <tr><td><span class="tag owner">대표원장</span></td><td>전체 조회, 승인, 직원·설정·출퇴근 수정</td></tr>
-            <tr><td><span class="tag director">원장</span></td><td>치과 전체 현황 조회, 본인 신청·QR 사용 (수정·승인 권한 없음)</td></tr>
+            <tr><td><span class="tag director">원장</span></td><td>본인 인사·근태 기록 조회, 본인 신청·QR 사용 (수정·승인 권한 없음)</td></tr>
             <tr><td><span class="tag manager">실장</span></td><td>직원 계정 관리, 출퇴근·환자 지표 수정, 설정된 범위에서 승인</td></tr>
             <tr><td><span class="tag staff">직원</span></td><td>본인 근태 조회, 개인 QR 출퇴근 기록, 연차·초과근무 신청</td></tr>
           </tbody>
@@ -1085,7 +1101,8 @@ function actionButtons(kind, r) {
     const label = kind === 'overtime'
       ? S.me.role === 'manager' ? '실장 확인' : '최종 확정' : '승인';
     out.push(`<button class="btn ok sm" data-dec="approved" data-kind="${kind}" data-id="${r.id}">${label}</button>`);
-    out.push(`<button class="btn bad sm" data-dec="rejected" data-kind="${kind}" data-id="${r.id}">반려</button>`);
+    if (kind !== 'overtime' || S.me.role === 'owner')
+      out.push(`<button class="btn bad sm" data-dec="rejected" data-kind="${kind}" data-id="${r.id}">반려</button>`);
   }
   if (r.status === 'pending' && r.user_id === S.me.id) {
     out.push(`<button class="btn ghost sm" data-cancel="${kind}:${r.id}">취소</button>`);
@@ -1109,7 +1126,8 @@ function bindLateReview() {
       try {
         const result = await api('POST', `/api/late-reviews/${button.dataset.attendanceId}/decide`,
           { status: button.dataset.lateDec });
-        toast(result.status === 'manager_confirmed' ? '실장 확인을 마쳤습니다.'
+        toast(result.status === 'manager_confirmed' || result.stage === 'pending_owner'
+          ? '실장 확인을 마쳤습니다.'
           : button.dataset.lateDec === 'approved' ? '지각을 확정했습니다.' : '예외 처리했습니다.');
         render();
       } catch (error) { toast(error.message, true); }
@@ -1122,7 +1140,8 @@ function bindDecide() {
     b.onclick = async () => {
       try {
         const result = await api('POST', `/api/${b.dataset.kind}/${b.dataset.id}/decide`, { status: b.dataset.dec });
-        toast(result.status === 'manager_confirmed' ? '실장 확인을 마쳤습니다. 대표원장 최종 확정을 기다립니다.'
+        toast(result.status === 'manager_confirmed' || result.stage === 'pending_owner'
+          ? '실장 확인을 마쳤습니다. 대표원장 최종 확정을 기다립니다.'
           : b.dataset.dec === 'approved' ? '승인했습니다.' : '반려했습니다.');
         render();
       } catch (e) { toast(e.message, true); }
@@ -1374,7 +1393,7 @@ async function boot() {
     S.canApprove = me.canApprove;
     if (S.me.must_change_password) { renderRequiredPasswordChange(); return; }
     try { const mine = await api('GET', '/api/staff'); const row = mine.find((r) => r.id === S.me.id); if (row) S.myRemain = row.leave.remain; } catch {}
-    S.settings = S.me.role === 'staff'
+    S.settings = !canViewClinic()
       ? { clinic_name: '치과 운영관리', work_start: '09:00', work_end: '18:00', work_days: '1,2,3,4,5', annual_default: 15 }
       : await api('GET', '/api/settings');
     if (!canManageClinic() && ['settings', 'audit'].includes(S.page)) S.page = 'dashboard';

@@ -32,6 +32,14 @@ test('overtime and lateness require manager then owner; own records follow role 
   assert.equal(A.decide('overtime', manager, overtime.id, { status: 'approved' }).status, 'manager_confirmed');
   assert.equal(db.prepare('SELECT status FROM overtime_requests WHERE id=?').get(overtime.id).status, 'pending');
   assert.equal(A.decide('overtime', owner, overtime.id, { status: 'approved' }).status, 'approved');
+  const correction = { work_date: date, user_id: staff.id, start_time: '18:00',
+    end_time: '20:00', reason: '마감 정정' };
+  assert.throws(() => A.createOvertime(manager, correction), /승인 초기화/);
+  assert.throws(() => A.createOvertime(staff, { ...correction, confirm_correction: true }), /승인 초기화/);
+  assert.equal(A.createOvertime(manager, { ...correction, confirm_correction: true }).status, 'pending');
+  assert.equal(db.prepare('SELECT manager_confirmed_by FROM overtime_requests WHERE id=?')
+    .get(overtime.id).manager_confirmed_by, null);
+  assert.throws(() => A.decide('overtime', owner, overtime.id, { status: 'approved' }), /실장 확인/);
   assert.equal(A.createOvertime(manager, { work_date: date, start_time: '18:00',
     end_time: '19:00' }).status, 'pending');
   const ownManagerOvertime = db.prepare(`SELECT id FROM overtime_requests WHERE user_id=?`).get(manager.id);

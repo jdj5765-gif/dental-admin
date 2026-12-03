@@ -727,7 +727,7 @@ function createOvertime(user, b) {
   const existing = db.prepare(`SELECT id,status FROM overtime_requests
     WHERE user_id=? AND work_date=? ORDER BY id DESC LIMIT 1`).get(uid, date);
   if (existing && existing.status !== 'pending' &&
-      !(isManagerUp(user) && b.confirm_reset === true))
+      !(isManagerUp(user) && b.confirm_correction === true))
     bad('확정된 초과근무 기록입니다. 승인 초기화에 동의한 관리자만 수정할 수 있습니다.');
   let id;
   if (existing) {
