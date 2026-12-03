@@ -2,12 +2,18 @@
 
 /* ============================== 공통 유틸 ============================== */
 
+const koreaDate = () => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  return `${p.year}-${p.month}-${p.day}`;
+};
 const S = {
   token: localStorage.getItem('token') || '',
   me: null,
   canApprove: false,
   page: 'dashboard',
-  month: new Date().toISOString().slice(0, 7),
+  month: koreaDate().slice(0, 7),
   settings: {},
   pendingCount: 0,
   myRemain: null,
@@ -22,7 +28,7 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (n) => Number(n || 0).toLocaleString('ko-KR');
 const hm = (m) => `${Math.floor((m || 0) / 60)}시간 ${(m || 0) % 60}분`;
-const todayStr = () => new Date().toLocaleDateString('sv-SE');
+const todayStr = koreaDate;
 
 const ROLE_NAME = { owner: '대표원장', director: '원장', manager: '실장', staff: '직원' };
 const canManageClinic = () => S.me && (S.me.role === 'owner' || S.me.role === 'manager');
@@ -86,7 +92,7 @@ function renderLogin(message = '') {
       <form class="login-card" id="loginForm">
         <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
         <h1>치과 운영관리</h1>
-        <p class="sub">인사관리 · 환자 운영지표 내부 관리페이지</p>
+        <p class="sub">직원 · 연차 · 출퇴근 관리</p>
         ${message ? `<p class="auth-message" role="status">${esc(message)}</p>` : ''}
         <label class="field"><span>아이디</span><input name="username" autocomplete="username" required /></label>
         <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
@@ -161,17 +167,15 @@ const ICON = {
 const MENU = [
   { id: 'dashboard', label: '대시보드', icon: 'grid' },
   { label: '인사관리', icon: 'users', children: [['staff', '직원'], ['leave', '연차'], ['overtime', '초과근무'], ['attendance', '지각 · 출퇴근']] },
-  { label: '환자 운영지표', icon: 'chart', clinicOnly: true, children: [['stats-daily', '일별 지표'], ['stats-monthly', '월별 현황'], ['stats-channel', '유입 경로 분석']] },
   { label: '설정', icon: 'gear', managerOnly: true, children: [['settings', '근무 · 연차 · 권한'], ['audit', '변경 이력']] },
   { label: '급여관리', icon: 'card', disabled: true },
 ];
 
 const NOTICES = [
-  ['접수 환자 수는 <b>방문 건수</b> 기준입니다.', '한 사람이 한 달에 세 번 오면 3건으로 집계합니다.'],
-  ['환자 지표는 치과 프로그램 CSV로 한 번에 올릴 수 있습니다.', '환자 운영지표 → 일별 입력 → CSV 업로드'],
+  ['직원 가입 신청은 관리자 승인 후 사용할 수 있습니다.', '인사관리 → 직원에서 승인합니다.'],
   ['직원은 개인 QR로 출퇴근을 기록합니다.', '갤럭시 카메라나 치과 PC 리더기에서 스캔합니다.'],
   ['연차는 반차 0.5일, 시간차는 시간 단위로 차감됩니다.', '기준 시간은 설정에서 바꿀 수 있습니다.'],
-  ['급여관리는 1차 버전에 포함하지 않았습니다.', '권한 구조는 미리 분리해 두었습니다.'],
+  ['대표원장과 실장만 출퇴근 기록을 수정합니다.', '수정 내용은 변경 이력에 남습니다.'],
 ];
 
 function renderShell() {
@@ -336,46 +340,14 @@ function bindMonth() {
 
 /* ================================ 대시보드 ================================ */
 
-function delta(cur, prev, tag = 'div') {
-  const d = (cur || 0) - (prev || 0);
-  const pct = prev ? Math.round((d / prev) * 1000) / 10 : null;
-  const cls = d > 0 ? 'up' : d < 0 ? 'down' : 'flat';
-  const sign = d > 0 ? '▲' : d < 0 ? '▼' : '–';
-  return `<${tag} class="d ${cls}">${sign} ${num(Math.abs(d))}${pct === null ? '' : ` (${Math.abs(pct)}%)`}</${tag}>`;
-}
-
-function trendChart(trend) {
-  const w = 640, h = 190, pad = 34;
-  const max = Math.max(10, ...trend.flatMap((t) => [t.registered, t.new_patients]));
-  const step = (w - pad * 2) / Math.max(1, trend.length - 1);
-  const y = (v) => h - pad - (v / max) * (h - pad * 2);
-  const line = (key, color) => {
-    const pts = trend.map((t, i) => `${pad + i * step},${y(t[key])}`).join(' ');
-    return `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${pts}" />` +
-      trend.map((t, i) => `<circle cx="${pad + i * step}" cy="${y(t[key])}" r="3.5" fill="${color}" />`).join('');
-  };
-  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto">
-    <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" stroke="#e3e8ee" />
-    <line x1="${pad}" y1="${pad}" x2="${w - pad}" y2="${pad}" stroke="#f0f3f6" stroke-dasharray="3 3" />
-    <text x="4" y="${pad + 4}" font-size="10" fill="#6b7889">${num(max)}</text>
-    ${line('registered', '#17181c')}${line('new_patients', '#ff4d4f')}
-    ${trend.map((t, i) => `<text x="${pad + i * step}" y="${h - 12}" font-size="10.5" fill="#8a9099" text-anchor="middle">${t.month.slice(2)}</text>`).join('')}
-  </svg>
-  <div style="font-size:12.5px;color:#8a9099;margin-top:6px;font-weight:600">
-    <span style="color:#17181c">●</span> 접수 환자 수(방문 건수)&nbsp;&nbsp;<span style="color:#ff4d4f">●</span> 신환 수
-  </div>`;
-}
-
 const PAGES = {
   async dashboard(view) {
     const d = await api('GET', `/api/dashboard?month=${S.month}`);
     S.pendingCount = d.pending.leave.length + d.pending.overtime.length;
     setTitle('대시보드', `${S.month} 기준 · 오늘 ${d.today}`);
 
-    const c = d.current, p = d.previous;
     const a = d.myToday;
     const pct = (v, t) => (t ? Math.min(100, Math.round((v / t) * 100)) : 0);
-    const visitRate = pct(c.visited, c.registered);
     const maxOt = Math.max(60, ...d.overtime.byUser.map((x) => x.minutes));
 
     const pendRow = (kind, r) => `
@@ -395,32 +367,6 @@ const PAGES = {
 
     view.innerHTML = `
       ${monthToolbar()}
-
-      <div class="card">
-        <div class="head"><h3>이번 달 운영 현황</h3><div class="spacer"></div>
-          <button class="btn yellow" id="goStats">지표 입력하기</button></div>
-        <p class="sub-desc">${S.month} 기준입니다. 접수 환자 수는 방문 건수로 집계합니다.</p>
-        <div class="subcards g3">
-          <div class="subcard">
-            <div class="t">신환 수</div>
-            <div class="big"><b>${num(c.new_patients)}</b>명 ${delta(c.new_patients, p.new_patients, 'span')}</div>
-            <div class="track"><i class="red" style="width:${pct(c.new_patients, Math.max(c.new_patients, p.new_patients))}%"></i></div>
-            <div class="foot">지난달 <b>${num(p.new_patients)}명</b> · 처음 방문한 사람 수</div>
-          </div>
-          <div class="subcard">
-            <div class="t">접수 환자 수</div>
-            <div class="big"><b>${num(c.registered)}</b>건 ${delta(c.registered, p.registered, 'span')}</div>
-            <div class="track"><i style="width:${pct(c.registered, Math.max(c.registered, p.registered))}%"></i></div>
-            <div class="foot">지난달 <b>${num(p.registered)}건</b> · 방문 건수 기준</div>
-          </div>
-          <div class="subcard">
-            <div class="t">실제 내원</div>
-            <div class="big"><b>${num(c.visited)}</b>건 <span class="hi">${visitRate}%</span></div>
-            <div class="track"><i class="yellow" style="width:${visitRate}%"></i></div>
-            <div class="foot">노쇼 <b>${num(c.noshow)}건</b> · 취소 <b>${num(c.canceled)}건</b></div>
-          </div>
-        </div>
-      </div>
 
       <div class="card">
         <div class="head"><h3>근태 현황</h3><div class="spacer"></div>
@@ -459,19 +405,13 @@ const PAGES = {
       </div>
 
       <div class="grid g4">
-        ${tile('예약 취소', c.canceled, '건')}
-        ${tile('노쇼', c.noshow, '건', `<div class="d ${c.noshow ? 'down' : 'flat'}">접수 대비 ${c.registered ? Math.round((c.noshow / c.registered) * 1000) / 10 : 0}%</div>`)}
-        ${tile('재진', c.revisit, '건')}
-        ${tile('신환 유입 합계', CHANNELS.reduce((s, [k]) => s + c[k], 0), '명', '<div class="d flat">유입 경로 입력 기준</div>')}
+        ${tile('관리 인원', d.leaves.length, '명')}
+        ${tile('연차 승인 대기', d.pending.leave.length, '건')}
+        ${tile('초과근무 승인 대기', d.pending.overtime.length, '건')}
+        ${tile('지각 발생', d.late.count, '회')}
       </div>
 
-      <div class="grid g2">
-        <div class="card">
-          <div class="head"><h3>최근 6개월 환자 수 추이</h3></div>
-          <p class="sub-desc">접수 환자 수와 신환 수의 흐름입니다.</p>
-          ${trendChart(d.trend)}
-        </div>
-        <div class="card">
+      <div class="card">
           <div class="head"><h3>직원별 연차 잔여</h3></div>
           <p class="sub-desc">발생 연차 대비 남은 일수입니다.</p>
           ${d.leaves.map((l) => `<div class="bar-row">
@@ -484,7 +424,6 @@ const PAGES = {
             <span>${esc(o.name)}</span>
             <span class="track"><i class="yellow" style="width:${Math.min(100, (o.minutes / maxOt) * 100)}%"></i></span>
             <span>${hm(o.minutes)}</span></div>`).join('') || '<div class="empty">데이터가 없습니다.</div>'}
-        </div>
       </div>
 
       <div class="card">
@@ -500,10 +439,6 @@ const PAGES = {
 
     bindMonth();
     bindDecide();
-    const goStats = $('#goStats');
-    goStats.onclick = () => { S.page = canViewClinic() ? 'stats-daily' : 'leave'; render(); };
-    if (S.me.role === 'staff') goStats.textContent = '연차 신청하기';
-    else if (S.me.role === 'director') goStats.textContent = '지표 보기';
     $('#ciBtn').onclick = openAttendanceAction;
   },
 
@@ -630,7 +565,7 @@ const PAGES = {
     $$('[data-edit]').forEach((b) => { b.onclick = () => staffForm(rows.find((r) => r.id === Number(b.dataset.edit))); });
     $$('[data-pw]').forEach((b) => {
       b.onclick = () => modal('비밀번호 변경',
-        '<label class="field"><span>새 비밀번호 (4자 이상)</span><input name="password" type="password" required minlength="4" /></label>',
+        '<label class="field"><span>새 비밀번호 (8자 이상)</span><input name="password" type="password" required minlength="8" /></label>',
         async (data, close) => { await api('POST', `/api/staff/${b.dataset.pw}/password`, data); close(); toast('비밀번호를 변경했습니다.'); });
     });
   },
@@ -1033,7 +968,7 @@ function staffForm(u) {
     ${u ? '' : `
     <div class="row">
       <label class="field"><span>로그인 아이디 (영문·숫자 3~20자)</span><input name="username" required placeholder="예: hong" pattern="[a-zA-Z0-9_]{3,20}" /></label>
-      <label class="field"><span>초기 비밀번호</span><input name="password" value="1234" required minlength="4" /></label>
+      <label class="field"><span>초기 비밀번호 (8자 이상)</span><input name="password" type="password" required minlength="8" autocomplete="new-password" /></label>
     </div>
     <div class="note" style="margin:-4px 0 16px">
       등록하면 <b>바로 로그인할 수 있는 계정</b>이 만들어집니다. 첫 로그인 후 본인이 비밀번호를 바꾸도록 안내해 주세요.

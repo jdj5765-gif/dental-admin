@@ -101,7 +101,7 @@ test('legacy users migrate and four roles enforce attendance permissions', async
   }, manager.auth)).status, 403);
   assert.equal((await request('PUT', `/api/staff/${director.id}`, { role: 'manager' }, manager.auth)).status, 403);
   assert.equal((await request('POST', '/api/staff', {
-    username: 'manager_staff', name: '새 직원', role: 'staff', hire_date: '2026-01-01',
+    username: 'manager_staff', name: '새 직원', role: 'staff', hire_date: '2026-01-01', password: 'staff-test-12345',
   }, manager.auth)).status, 200);
   assert.equal((await request('POST', '/api/staff', {
     username: 'director_staff', name: '새 직원', role: 'staff', hire_date: '2026-01-01',

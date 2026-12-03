@@ -9,6 +9,7 @@ const { once } = require('node:events');
 test('staff signup remains pending until manager approval', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dental-signup-test-'));
   process.env.DENTAL_DB_PATH = path.join(dir, 'data.db');
+  process.env.DENTAL_OWNER_PASSWORD = 'owner-test-12345';
   process.env.PORT = '0';
   process.env.HOST = '127.0.0.1';
   const server = require('../server.js');
@@ -49,7 +50,7 @@ test('staff signup remains pending until manager approval', async (t) => {
   assert.equal((await request('POST', '/api/signup', { username: 'bad', name: '이름', password: 'short' })).status, 400);
   assert.equal((await request('GET', '/api/signup-requests')).status, 401);
 
-  const owner = await request('POST', '/api/login', { username: 'wonjang', password: '1234' });
+  const owner = await request('POST', '/api/login', { username: 'wonjang', password: 'owner-test-12345' });
   const ownerAuth = `Bearer ${owner.data.token}`;
   const listed = await request('GET', '/api/signup-requests', null, ownerAuth);
   assert.equal(listed.status, 200);

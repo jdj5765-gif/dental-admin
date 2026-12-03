@@ -1,106 +1,74 @@
 'use strict';
-/**
- * 화면 확인용 예시 데이터 생성기.
- *   node seed-demo.js
- * 실제 운영 데이터가 들어간 뒤에는 실행하지 마세요. (같은 날짜의 지표를 덮어씁니다)
- */
-const { db, seed } = require('./db.js');
+// 빈 데이터베이스에서만 실행하는 가짜 인사관리 데모 데이터.
+const crypto = require('node:crypto');
+const { db, seed, hashPassword } = require('./db.js');
 const L = require('./lib.js');
 
 seed();
+const viewPassword = process.env.DENTAL_DEMO_VIEW_PASSWORD;
+if (!viewPassword || viewPassword.length < 12)
+  throw new Error('DENTAL_DEMO_VIEW_PASSWORD에 12자 이상 데모 조회용 비밀번호를 설정하세요.');
+if (db.prepare("SELECT 1 FROM users WHERE username='demo_view'").get()) {
+  console.log('가짜 인사관리 데이터가 이미 있습니다.');
+  process.exit(0);
+}
+if (db.prepare('SELECT COUNT(*) AS n FROM users').get().n !== 1 ||
+    db.prepare('SELECT COUNT(*) AS n FROM attendance').get().n !== 0 ||
+    db.prepare('SELECT COUNT(*) AS n FROM leave_requests').get().n !== 0)
+  throw new Error('데모 데이터는 새 데이터베이스에서만 생성할 수 있습니다.');
 
-const pad = (n) => String(n).padStart(2, '0');
-const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const owner = db.prepare("SELECT id FROM users WHERE role='owner'").get();
+const today = L.today();
+const year = today.slice(0, 4);
+const month = today.slice(0, 7);
+const insertUser = db.prepare(`INSERT INTO users
+  (username,name,role,position,hire_date,annual_total,pw_salt,pw_hash)
+  VALUES (?,?,?,?,?,?,?,?)`);
+function add(username, name, role, position, annualTotal = 15, password) {
+  const { salt, hash } = hashPassword(password || crypto.randomBytes(32).toString('base64url'));
+  return Number(insertUser.run(username, name, role, position, `${year}-01-02`, annualTotal, salt, hash).lastInsertRowid);
+}
 
-const owner = db.prepare("SELECT * FROM users WHERE role='owner'").get();
-const manager = db.prepare("SELECT * FROM users WHERE role='manager'").get();
-const staff = db.prepare("SELECT * FROM users WHERE role='staff' ORDER BY id").all();
-
-/* ---------- 최근 6개월 환자 운영지표 ---------- */
-const base = new Date();
-let statCount = 0;
-for (let back = 5; back >= 0; back--) {
-  const d = new Date(base.getFullYear(), base.getMonth() - back, 1);
-  const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-  const growth = 1 + (5 - back) * 0.04; // 완만한 성장 추세
-  for (let day = 1; day <= last; day++) {
-    const cur = new Date(d.getFullYear(), d.getMonth(), day);
-    if (cur > base) break;
-    const wd = cur.getDay();
-    if (wd === 0) continue;               // 일요일 휴진
-    const half = wd === 6;                // 토요일 반일
-    const date = `${cur.getFullYear()}-${pad(cur.getMonth() + 1)}-${pad(day)}`;
-    const registered = Math.round(rnd(half ? 22 : 42, half ? 34 : 62) * growth);
-    const noshow = rnd(0, 2);
-    const canceled = rnd(1, 4);
-    const visited = registered - noshow;
-    const nw = Math.round(rnd(2, 7) * growth);
-    const ch = [0, 0, 0, 0, 0];
-    for (let i = 0; i < nw; i++) ch[[0, 0, 0, 1, 1, 2, 3, 4][rnd(0, 7)]]++;
-    db.prepare(`INSERT INTO patient_stats
-      (stat_date,new_patients,registered,visited,canceled,noshow,revisit,ch_naver,ch_referral,ch_sign,ch_ad,ch_etc,memo,updated_by,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now','localtime'))
-      ON CONFLICT(stat_date) DO UPDATE SET
-        new_patients=excluded.new_patients, registered=excluded.registered, visited=excluded.visited,
-        canceled=excluded.canceled, noshow=excluded.noshow, revisit=excluded.revisit,
-        ch_naver=excluded.ch_naver, ch_referral=excluded.ch_referral, ch_sign=excluded.ch_sign,
-        ch_ad=excluded.ch_ad, ch_etc=excluded.ch_etc, updated_by=excluded.updated_by`)
-      .run(date, nw, registered, visited, canceled, noshow, visited - nw,
-        ch[0], ch[1], ch[2], ch[3], ch[4], half ? '토요일 반일 진료' : '', manager.id);
-    statCount++;
+db.exec('BEGIN IMMEDIATE');
+try {
+  add('demo_view', '데모 원장', 'director', '원장', 15, viewPassword);
+  add('demo_manager', '김실장', 'manager', '실장');
+  const staff = [
+    add('demo_hygienist', '이하늘', 'staff', '치과위생사'),
+    add('demo_desk', '박서연', 'staff', '데스크'),
+    add('demo_assistant', '최민준', 'staff', '진료보조'),
+  ];
+  const dayCount = Number(today.slice(8, 10));
+  const insertAttendance = db.prepare(`INSERT INTO attendance
+    (user_id,work_date,scheduled_in,actual_in,actual_out,late_minutes,late_reason)
+    VALUES (?,?,?,?,?,?,?)`);
+  for (let day = 1; day <= dayCount; day++) {
+    const date = `${month}-${L.pad(day)}`;
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    if (weekday === 0 || weekday === 6) continue;
+    for (const [index, id] of staff.entries()) {
+      const late = day % 8 === 0 && index === 1 ? 12 : 0;
+      const actualIn = late ? '09:17' : '08:58';
+      insertAttendance.run(id, date, '09:00', actualIn, date === today ? null : '18:04', late,
+        late ? '교통 지연' : '');
+    }
   }
+  const insertLeave = db.prepare(`INSERT INTO leave_requests
+    (user_id,type,start_date,end_date,days,reason,status,decided_by,decided_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
+  insertLeave.run(staff[0], 'annual', `${year}-06-12`, `${year}-06-12`, 1, '개인 일정',
+    'approved', owner.id, new Date().toISOString());
+  insertLeave.run(staff[1], 'half_pm', `${year}-12-18`, `${year}-12-18`, 0.5, '개인 일정',
+    'pending', null, null);
+  insertLeave.run(staff[2], 'annual', `${year}-12-22`, `${year}-12-22`, 1, '가족 일정',
+    'pending', null, null);
+  db.prepare(`INSERT INTO overtime_requests
+    (user_id,work_date,start_time,end_time,minutes,reason,status,decided_by,decided_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`).run(staff[0], `${month}-01`, '18:00', '19:30', 90,
+    '마감 지원', 'approved', owner.id, new Date().toISOString());
+  db.exec('COMMIT');
+} catch (error) {
+  db.exec('ROLLBACK');
+  throw error;
 }
-
-/* ---------- 이번 달 근태 ---------- */
-const month = L.thisMonth();
-const daysInMonth = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
-let attCount = 0, lateCount = 0;
-for (const u of staff) {
-  for (let day = 1; day <= Math.min(daysInMonth, base.getDate()); day++) {
-    const cur = new Date(base.getFullYear(), base.getMonth(), day);
-    const wd = cur.getDay();
-    if (wd === 0) continue;
-    const date = `${month}-${pad(day)}`;
-    const lateMin = Math.random() < 0.12 ? rnd(6, 25) : 0;
-    const inTime = `09:${pad(lateMin ? lateMin : rnd(0, 5) === 0 ? 0 : rnd(0, 4))}`;
-    const late = L.calcLate(u.work_start, inTime);
-    db.prepare(`INSERT OR IGNORE INTO attendance
-      (user_id,work_date,scheduled_in,actual_in,actual_out,late_minutes,late_reason)
-      VALUES (?,?,?,?,?,?,?)`)
-      .run(u.id, date, u.work_start, inTime, wd === 6 ? '14:10' : '18:0' + rnd(0, 9), late,
-        late ? ['대중교통 지연', '개인 사정', ''][rnd(0, 2)] : '');
-    attCount++;
-    if (late) lateCount++;
-  }
-}
-
-/* ---------- 연차 · 초과근무 신청 ---------- */
-const mk = (u, off, type, reason) => {
-  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + off);
-  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const days = type === 'annual' ? 1 : 0.5;
-  return db.prepare(`INSERT INTO leave_requests (user_id,type,start_date,end_date,days,reason)
-                     VALUES (?,?,?,?,?,?)`).run(u.id, type, date, date, days, reason).lastInsertRowid;
-};
-if (db.prepare('SELECT COUNT(*) c FROM leave_requests').get().c === 0) {
-  const a = mk(staff[0], -6, 'annual', '병원 진료');
-  db.prepare(`UPDATE leave_requests SET status='approved', decided_by=?, decided_at=datetime('now','localtime') WHERE id=?`).run(owner.id, a);
-  mk(staff[1], 5, 'annual', '가족 행사');
-  mk(staff[2], 3, 'half_pm', '개인 일정');
-}
-if (db.prepare('SELECT COUNT(*) c FROM overtime_requests').get().c === 0) {
-  const ot = (u, off, s, e, reason) => {
-    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + off);
-    const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-    return db.prepare(`INSERT INTO overtime_requests (user_id,work_date,start_time,end_time,minutes,reason)
-                       VALUES (?,?,?,?,?,?)`).run(u.id, date, s, e, L.diffMinutes(s, e), reason).lastInsertRowid;
-  };
-  for (const [u, off, s, e, r] of [[staff[0], -9, '18:00', '20:30', '임플란트 수술 보조'],
-    [staff[1], -7, '18:00', '19:40', '재고 정리'], [staff[0], -3, '18:00', '21:00', '야간 진료']]) {
-    const id = ot(u, off, s, e, r);
-    db.prepare(`UPDATE overtime_requests SET status='approved', decided_by=?, decided_at=datetime('now','localtime') WHERE id=?`).run(owner.id, id);
-  }
-  ot(staff[2], -1, '18:00', '19:30', '데스크 마감 지원');
-}
-
-console.log(`예시 데이터 생성 완료 — 환자지표 ${statCount}일, 근태 ${attCount}건(지각 ${lateCount}), 연차·초과근무 신청 포함`);
+console.log('가짜 인사관리 데이터 생성 완료. 조회 계정: demo_view');

@@ -83,19 +83,11 @@ function monthSum(month) {
 
 function dashboard(user, q) {
   const month = q.month || L.thisMonth();
-  const prev = L.shiftMonth(month, -1);
   const staffOnly = !canViewAll(user);
-
-  const trend = [];
-  for (let i = 5; i >= 0; i--) {
-    const m = L.shiftMonth(month, -i);
-    const s = monthSum(m);
-    trend.push({ month: m, new_patients: s.new_patients, registered: s.registered, visited: s.visited });
-  }
 
   const staff = db.prepare(`SELECT ${USER_COLS} FROM users WHERE status!='resigned' ORDER BY role, name`).all();
   const leaves = (staffOnly ? staff.filter((s) => s.id === user.id) : staff)
-    .map((s) => ({ id: s.id, name: s.name, position: s.position, ...L.leaveSummary(s.id) }));
+    .map((s) => ({ id: s.id, name: s.name, position: s.position, ...L.leaveSummary(s.id, month.slice(0, 4)) }));
 
   const mine = staffOnly ? ` AND user_id=${user.id}` : '';
   const overtime = db.prepare(`SELECT COALESCE(SUM(minutes),0) AS m, COUNT(*) AS c
@@ -123,7 +115,7 @@ function dashboard(user, q) {
     .get(user.id, L.today()) || null;
 
   return {
-    month, prevMonth: prev, current: monthSum(month), previous: monthSum(prev), trend,
+    month,
     leaves, overtime: { minutes: overtime.m, count: overtime.c, byUser: otByUser },
     late: { count: late.c, minutes: late.m, list: lateList },
     pending: { leave: pendingLeave, overtime: pendingOt },
@@ -150,7 +142,8 @@ function createStaff(user, b) {
   if (db.prepare('SELECT 1 FROM users WHERE username=?').get(b.username) ||
       db.prepare('SELECT 1 FROM signup_requests WHERE username=?').get(b.username))
     bad('이미 사용 중인 아이디입니다.');
-  const { salt, hash } = hashPassword(String(b.password || '1234'));
+  if (!b.password || String(b.password).length < 8) bad('초기 비밀번호는 8자 이상 입력하세요.');
+  const { salt, hash } = hashPassword(String(b.password));
   const r = db.prepare(`INSERT INTO users
     (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
@@ -283,10 +276,7 @@ async function rotateBadge(user, id) {
 }
 
 const scannerHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
-const localStamp = (now = new Date()) => ({
-  date: `${now.getFullYear()}-${L.pad(now.getMonth() + 1)}-${L.pad(now.getDate())}`,
-  time: `${L.pad(now.getHours())}:${L.pad(now.getMinutes())}`,
-});
+const localStamp = L.koreanStamp;
 
 function createScannerSession(user) {
   if (!isManagerUp(user)) denied();
@@ -401,7 +391,7 @@ function changePassword(user, id, b) {
   const self = user.id === Number(id);
   const managerResettingStaff = user.role === 'manager' && target.role === 'staff';
   if (!isOwner(user) && !self && !managerResettingStaff) denied();
-  if (!b.password || String(b.password).length < 4) bad('비밀번호는 4자 이상이어야 합니다.');
+  if (!b.password || String(b.password).length < 8) bad('비밀번호는 8자 이상이어야 합니다.');
   const { salt, hash } = hashPassword(String(b.password));
   db.prepare('UPDATE users SET pw_salt=?, pw_hash=? WHERE id=?').run(salt, hash, id);
   L.audit(user, 'staff.password', 'user', id, '비밀번호 변경');
@@ -431,12 +421,14 @@ function createLeave(user, b) {
   const end = type === 'annual' ? (b.end_date || b.start_date) : b.start_date;
   if (!start) bad('날짜를 입력하세요.');
   if (end < start) bad('종료일이 시작일보다 빠릅니다.');
+  if (String(start).slice(0, 4) !== String(end).slice(0, 4))
+    bad('연도를 넘는 연차는 연도별로 나누어 신청하세요.');
   const hours = type === 'hourly' ? Number(b.hours || 0) : 0;
   if (type === 'hourly' && hours <= 0) bad('시간차는 사용 시간을 입력하세요.');
 
   const days = L.calcLeaveDays({ type, start_date: start, end_date: end, hours }, target.work_days);
   if (days <= 0) bad('근무요일이 아닙니다. 기간을 확인하세요.');
-  const sum = L.leaveSummary(uid);
+  const sum = L.leaveSummary(uid, String(start).slice(0, 4));
   if (days > sum.remain) bad(`잔여 연차(${sum.remain}일)를 초과합니다. 신청 ${days}일`);
 
   const r = db.prepare(`INSERT INTO leave_requests
@@ -449,15 +441,26 @@ function createLeave(user, b) {
 function decide(kind, user, id, b) {
   if (!canApprove(user)) denied();
   const table = kind === 'leave' ? 'leave_requests' : 'overtime_requests';
-  const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id);
-  if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
-  if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
-  const status = b.status === 'approved' ? 'approved' : 'rejected';
-  db.prepare(`UPDATE ${table} SET status=?, decided_by=?, decided_at=datetime('now','localtime'), decide_note=?
-              WHERE id=?`).run(status, user.id, b.note || '', id);
-  const who = db.prepare('SELECT name FROM users WHERE id=?').get(row.user_id).name;
-  L.audit(user, `${kind}.${status}`, kind, id, `${who} / ${b.note || ''}`);
-  return { ok: true, status };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id);
+    if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
+    if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
+    const status = b.status === 'approved' ? 'approved' : 'rejected';
+    if (kind === 'leave' && status === 'approved') {
+      const remain = L.leaveSummary(row.user_id, row.start_date.slice(0, 4)).remain;
+      if (row.days > remain) bad(`잔여 연차(${remain}일)를 초과합니다. 신청 ${row.days}일`);
+    }
+    db.prepare(`UPDATE ${table} SET status=?, decided_by=?, decided_at=datetime('now','localtime'), decide_note=?
+                WHERE id=?`).run(status, user.id, b.note || '', id);
+    const who = db.prepare('SELECT name FROM users WHERE id=?').get(row.user_id).name;
+    L.audit(user, `${kind}.${status}`, kind, id, `${who} / ${b.note || ''}`);
+    db.exec('COMMIT');
+    return { ok: true, status };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 function cancelRequest(kind, user, id) {

@@ -140,7 +140,7 @@ const server = keyFile
 
 const onListen = () => {
   console.log(`\n  치과 운영관리 페이지: ${protocol}://${HOST || 'localhost'}:${server.address().port}`);
-  console.log('  첫 실행 계정 → wonjang (비밀번호 1234)\n');
+  console.log('  관리자 계정: wonjang\n');
 };
 if (HOST) server.listen(PORT, HOST, onListen);
 else server.listen(PORT, onListen);

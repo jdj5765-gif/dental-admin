@@ -223,9 +223,15 @@ function seed() {
   const n = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
   if (n > 0) return;
 
-  // 첫 실행 시 로그인용 대표원장 계정 하나만 만든다. 나머지 직원은 화면에서 등록.
-  const { salt, hash } = hashPassword('1234');
-  const today = new Date().toLocaleDateString('sv-SE');
+  // 첫 실행 관리자 비밀번호는 배포 환경에서 주입한다. 기본 공개 비밀번호를 만들지 않는다.
+  const bootstrapPassword = process.env.DENTAL_OWNER_PASSWORD;
+  if (!bootstrapPassword || bootstrapPassword.length < 12)
+    throw new Error('첫 실행 전에 DENTAL_OWNER_PASSWORD에 12자 이상 비밀번호를 설정하세요.');
+  const { salt, hash } = hashPassword(bootstrapPassword);
+  const dateParts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  const today = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
   db.prepare(`INSERT INTO users (username,name,role,position,hire_date,annual_total,pw_salt,pw_hash)
               VALUES ('wonjang','대표원장','owner','',?,?,?,?)`)
     .run(today, Number(DEFAULT_SETTINGS.annual_default), salt, hash);

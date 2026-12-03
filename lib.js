@@ -12,14 +12,15 @@ function audit(actor, action, targetType, targetId, detail) {
 }
 
 const pad = (n) => String(n).padStart(2, '0');
-const today = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const koreanStamp = (date = new Date()) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date).map(({ type, value }) => [type, value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 };
-const nowTime = () => {
-  const d = new Date();
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
+const today = () => koreanStamp().date;
+const nowTime = () => koreanStamp().time;
 const thisMonth = () => today().slice(0, 7);
 
 function shiftMonth(ym, delta) {
@@ -62,12 +63,12 @@ function calcLeaveDays({ type, start_date, end_date, hours }, workDays) {
   }).length;
 }
 
-function leaveSummary(userId) {
+function leaveSummary(userId, year = today().slice(0, 4)) {
   const u = db.prepare('SELECT annual_total FROM users WHERE id=?').get(userId);
   const used = db.prepare(`SELECT COALESCE(SUM(days),0) AS d FROM leave_requests
-                           WHERE user_id=? AND status='approved'`).get(userId).d;
+                           WHERE user_id=? AND status='approved' AND substr(start_date,1,4)=?`).get(userId, year).d;
   const pending = db.prepare(`SELECT COALESCE(SUM(days),0) AS d FROM leave_requests
-                              WHERE user_id=? AND status='pending'`).get(userId).d;
+                              WHERE user_id=? AND status='pending' AND substr(start_date,1,4)=?`).get(userId, year).d;
   const total = u ? u.annual_total : 0;
   return {
     total,
@@ -86,6 +87,6 @@ function calcLate(scheduledIn, actualIn) {
 }
 
 module.exports = {
-  get, setSetting, allSettings, audit, today, nowTime, thisMonth, shiftMonth,
+  get, setSetting, allSettings, audit, koreanStamp, today, nowTime, thisMonth, shiftMonth,
   toMinutes, diffMinutes, eachDate, calcLeaveDays, leaveSummary, calcLate, pad,
 };

@@ -9,6 +9,7 @@ const { once } = require('node:events');
 test('QR attendance is scoped, one-way, and revocable', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dental-qr-test-'));
   process.env.DENTAL_DB_PATH = path.join(dir, 'data.db');
+  process.env.DENTAL_OWNER_PASSWORD = 'owner-test-12345';
   process.env.PORT = '0';
   process.env.HOST = '127.0.0.1';
   const server = require('../server.js');
@@ -31,7 +32,7 @@ test('QR attendance is scoped, one-way, and revocable', async (t) => {
     return { status: response.status, data: await response.json() };
   };
 
-  const ownerLogin = await request('POST', '/api/login', { username: 'wonjang', password: '1234' });
+  const ownerLogin = await request('POST', '/api/login', { username: 'wonjang', password: 'owner-test-12345' });
   assert.equal(ownerLogin.status, 200);
   const ownerAuth = `Bearer ${ownerLogin.data.token}`;
   const created = await request('POST', '/api/staff', {
