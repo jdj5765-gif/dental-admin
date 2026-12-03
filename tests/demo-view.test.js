@@ -37,5 +37,9 @@ test('demo viewer can read HR data but cannot change it or issue a badge', async
     method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
     body: JSON.stringify({ type: 'annual', start_date: '2026-12-21' }),
   })).status, 403);
+  assert.equal((await fetch(`${base}/api/overtime`, {
+    method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ work_date: '2026-12-21', start_time: '18:00', end_time: '19:00' }),
+  })).status, 403);
   assert.equal((await fetch(`${base}/api/logout`, { method: 'POST', headers: auth })).status, 200);
 });
