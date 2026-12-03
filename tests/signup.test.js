@@ -61,7 +61,7 @@ test('staff signup remains pending until manager approval', async (t) => {
   }, ownerAuth)).status, 400);
 
   const ordinary = await request('POST', '/api/staff', {
-    username: 'ordinary', name: '일반 직원', hire_date: '2026-01-01', password: 'staffpass',
+    username: 'ordinary', name: '일반 직원', hire_date: '2026-01-01', password: 'staffpass', annual_total: 15,
   }, ownerAuth);
   assert.equal(ordinary.status, 200);
   const ordinaryLogin = await request('POST', '/api/login', { username: 'ordinary', password: 'staffpass' });
@@ -69,9 +69,11 @@ test('staff signup remains pending until manager approval', async (t) => {
   assert.equal((await request('GET', '/api/signup-requests', null, staffAuth)).status, 403);
   assert.equal((await request('POST', `/api/signup-requests/${pending.id}/approve`, { hire_date: '2026-02-01' }, staffAuth)).status, 403);
   assert.equal((await request('POST', `/api/signup-requests/${pending.id}/approve`, { hire_date: '2026-02-30' }, ownerAuth)).status, 400);
+  assert.equal((await request('POST', `/api/signup-requests/${pending.id}/approve`,
+    { hire_date: '2026-02-01', annual_total: 1000 }, ownerAuth)).status, 400);
 
   const approved = await request('POST', `/api/signup-requests/${pending.id}/approve`,
-    { hire_date: '2026-02-01', position: '위생사', role: 'owner', annual_total: 1000 }, ownerAuth);
+    { hire_date: '2026-02-01', position: '위생사', role: 'owner', annual_total: 15 }, ownerAuth);
   assert.equal(approved.status, 200);
   assert.ok(approved.data.id);
   const user = db.prepare('SELECT role,status,position,hire_date,annual_total FROM users WHERE id=?').get(approved.data.id);
@@ -79,7 +81,7 @@ test('staff signup remains pending until manager approval', async (t) => {
   assert.equal(user.status, 'active');
   assert.equal(user.position, '위생사');
   assert.equal(user.hire_date, '2026-02-01');
-  assert.notEqual(user.annual_total, 1000);
+  assert.equal(user.annual_total, 15);
   assert.ok(db.prepare('SELECT token FROM attendance_badges WHERE user_id=?').get(approved.data.id));
   assert.equal(db.prepare('SELECT 1 FROM signup_requests WHERE id=?').get(pending.id), undefined);
   const activeLogin = await request('POST', '/api/login', { username: 'self_staff', password: 'pass12345' });
@@ -105,4 +107,16 @@ test('staff signup remains pending until manager approval', async (t) => {
   assert.equal((await request('POST', '/api/signup', {
     username: 'over_cap', name: '대기 직원', password: 'pass12345',
   })).status, 429);
+  assert.equal((await request('POST', `/api/staff/${ordinary.data.id}/password`,
+    { password: 'temporary-pass-123' }, ownerAuth)).status, 200);
+  const resetLogin = await request('POST', '/api/login',
+    { username: 'ordinary', password: 'temporary-pass-123' });
+  assert.equal(resetLogin.data.user.must_change_password, true);
+  const resetAuth = `Bearer ${resetLogin.data.token}`;
+  assert.equal((await request('GET', '/api/staff', null, resetAuth)).status, 403);
+  assert.equal((await request('POST', `/api/staff/${ordinary.data.id}/password`,
+    { password: 'personal-pass-123' }, resetAuth)).status, 200);
+  const changedLogin = await request('POST', '/api/login',
+    { username: 'ordinary', password: 'personal-pass-123' });
+  assert.equal(changedLogin.data.user.must_change_password, false);
 });

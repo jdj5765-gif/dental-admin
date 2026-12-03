@@ -26,11 +26,16 @@ const insertUser = db.prepare(`INSERT INTO users
   VALUES (?,?,?,?,?,?,?,?)`);
 function add(username, name, role, position, annualTotal = 15, password) {
   const { salt, hash } = hashPassword(password || crypto.randomBytes(32).toString('base64url'));
-  return Number(insertUser.run(username, name, role, position, `${year}-01-02`, annualTotal, salt, hash).lastInsertRowid);
+  const id = Number(insertUser.run(username, name, role, position, `${year}-01-02`, annualTotal, salt, hash).lastInsertRowid);
+  db.prepare(`INSERT INTO leave_entitlements (user_id,year,days,confirmed_by,confirmed_at)
+    VALUES (?,?,?,?,datetime('now','localtime'))`).run(id, year, annualTotal, owner.id);
+  return id;
 }
 
 db.exec('BEGIN IMMEDIATE');
 try {
+  db.prepare(`INSERT OR IGNORE INTO leave_entitlements (user_id,year,days,confirmed_by,confirmed_at)
+    VALUES (?,?,?,?,datetime('now','localtime'))`).run(owner.id, year, 15, owner.id);
   add('demo_view', '데모 원장', 'director', '원장', 15, viewPassword);
   add('demo_manager', '김실장', 'manager', '실장');
   const staff = [
@@ -38,6 +43,15 @@ try {
     add('demo_desk', '박서연', 'staff', '데스크'),
     add('demo_assistant', '최민준', 'staff', '진료보조'),
   ];
+  const insertWeekly = db.prepare(`INSERT INTO staff_weekly_schedules
+    (user_id,weekday,is_workday,work_start,work_end,updated_by) VALUES (?,?,?,?,?,?)`);
+  for (const { id } of db.prepare('SELECT id FROM users').all()) {
+    for (let weekday = 1; weekday <= 7; weekday++) {
+      const workday = weekday <= 5;
+      insertWeekly.run(id, weekday, workday ? 1 : 0,
+        workday ? '09:00' : null, workday ? '18:00' : null, owner.id);
+    }
+  }
   const dayCount = Number(today.slice(8, 10));
   const insertAttendance = db.prepare(`INSERT INTO attendance
     (user_id,work_date,scheduled_in,actual_in,actual_out,late_minutes,late_reason)
@@ -53,6 +67,10 @@ try {
         late ? '교통 지연' : '');
     }
   }
+  db.exec(`INSERT OR IGNORE INTO late_reviews (attendance_id,status,approval_path)
+    SELECT a.id,CASE WHEN u.role='owner' THEN 'recorded' ELSE 'pending' END,
+      CASE WHEN u.role='owner' THEN 'none' WHEN u.role='manager' THEN 'owner_only' ELSE 'two_stage' END
+    FROM attendance a JOIN users u ON u.id=a.user_id WHERE a.late_minutes>0;`);
   const insertLeave = db.prepare(`INSERT INTO leave_requests
     (user_id,type,start_date,end_date,days,reason,status,decided_by,decided_at)
     VALUES (?,?,?,?,?,?,?,?,?)`);

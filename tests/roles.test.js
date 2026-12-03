@@ -80,7 +80,7 @@ test('legacy users migrate and four roles enforce attendance permissions', async
   const owner = `Bearer ${ownerLogin.data.token}`;
   async function create(username, role) {
     const created = await request('POST', '/api/staff', {
-      username, name: username, role, hire_date: '2026-01-01', password: 'pass12345',
+      username, name: username, role, hire_date: '2026-01-01', password: 'pass12345', annual_total: 15,
     }, owner);
     assert.equal(created.status, 200);
     const login = await request('POST', '/api/login', { username, password: 'pass12345' });
@@ -101,7 +101,7 @@ test('legacy users migrate and four roles enforce attendance permissions', async
   }, manager.auth)).status, 403);
   assert.equal((await request('PUT', `/api/staff/${director.id}`, { role: 'manager' }, manager.auth)).status, 403);
   assert.equal((await request('POST', '/api/staff', {
-    username: 'manager_staff', name: '새 직원', role: 'staff', hire_date: '2026-01-01', password: 'staff-test-12345',
+    username: 'manager_staff', name: '새 직원', role: 'staff', hire_date: '2026-01-01', password: 'staff-test-12345', annual_total: 15,
   }, manager.auth)).status, 200);
   assert.equal((await request('POST', '/api/staff', {
     username: 'director_staff', name: '새 직원', role: 'staff', hire_date: '2026-01-01',
@@ -116,14 +116,14 @@ test('legacy users migrate and four roles enforce attendance permissions', async
   assert.equal((await request('POST', '/api/attendance', { ...row, actual_in: '09:02' }, owner)).status, 200);
   const directorAttendance = await request('GET', `/api/attendance?month=${date.slice(0, 7)}`, null, director.auth);
   assert.equal(directorAttendance.status, 200);
-  assert.ok(directorAttendance.data.some((r) => r.user_id === staff.id));
-  assert.ok((await request('GET', '/api/staff', null, director.auth)).data.some((r) => r.id === staff.id));
+  assert.ok(directorAttendance.data.every((r) => r.user_id === director.id));
+  assert.ok((await request('GET', '/api/staff', null, director.auth)).data.every((r) => r.id === director.id));
   assert.equal((await request('GET', '/api/dashboard', null, director.auth)).status, 200);
   assert.equal((await request('GET', '/api/leave', null, director.auth)).status, 200);
   assert.equal((await request('GET', '/api/overtime', null, director.auth)).status, 200);
-  assert.equal((await request('GET', '/api/stats', null, director.auth)).status, 200);
-  assert.equal((await request('GET', '/api/stats/monthly', null, director.auth)).status, 200);
-  assert.equal((await request('GET', '/api/settings', null, director.auth)).status, 200);
+  assert.equal((await request('GET', '/api/stats', null, director.auth)).status, 403);
+  assert.equal((await request('GET', '/api/stats/monthly', null, director.auth)).status, 403);
+  assert.equal((await request('GET', '/api/settings', null, director.auth)).status, 403);
   assert.equal((await request('POST', '/api/stats', { stat_date: date }, director.auth)).status, 403);
   assert.equal((await request('PUT', '/api/settings', { clinic_name: '변경' }, director.auth)).status, 403);
   assert.equal((await request('GET', '/api/audit', null, director.auth)).status, 403);

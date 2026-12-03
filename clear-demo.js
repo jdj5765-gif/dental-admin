@@ -5,27 +5,22 @@
  * 지우는 대상: 환자 운영지표 · 근태 · QR 배지/스캔/기기 연결 · 가입 신청 · 연차 · 초과근무 · 변경 이력 · 세션 · 대표원장 외 모든 계정
  * 남기는 것  : 설정값(치과 이름, 기본 근무시간 등)과 대표원장 계정 1개
  */
+if (process.env.DENTAL_DEMO_RESET !== '1')
+  throw new Error('데모 초기화는 DENTAL_DEMO_RESET=1을 명시한 경우에만 실행할 수 있습니다.');
 const { db } = require('./db.js');
 
 const before = {};
-const tables = ['patient_stats', 'attendance', 'attendance_badges', 'attendance_scans',
-  'scanner_sessions', 'signup_requests', 'leave_requests', 'overtime_requests', 'audit_log', 'sessions', 'users'];
+const tables = ['patient_stats', 'late_reviews', 'attendance', 'clinic_holidays', 'holiday_years', 'work_overrides', 'staff_weekly_schedules', 'attendance_badges', 'attendance_scans',
+  'scanner_sessions', 'signup_requests', 'leave_requests', 'leave_entitlements', 'overtime_requests', 'audit_log', 'sessions', 'users'];
 for (const t of tables) before[t] = db.prepare(`SELECT COUNT(*) c FROM ${t}`).get().c;
 
-// 대표원장 계정 하나만 남긴다 (없으면 만든다)
-let owner = db.prepare("SELECT * FROM users WHERE role='owner' ORDER BY id LIMIT 1").get();
-if (!owner) {
-  const { hashPassword } = require('./db.js');
-  const { salt, hash } = hashPassword('1234');
-  const today = new Date().toLocaleDateString('sv-SE');
-  db.prepare(`INSERT INTO users (username,name,role,position,hire_date,pw_salt,pw_hash)
-              VALUES ('wonjang','대표원장','owner','',?,?,?)`).run(today, salt, hash);
-  owner = db.prepare("SELECT * FROM users WHERE role='owner' ORDER BY id LIMIT 1").get();
-}
+// 기존 대표원장 계정만 유지한다. 기본 비밀번호 계정을 새로 만들지 않는다.
+const owner = db.prepare("SELECT * FROM users WHERE role='owner' ORDER BY id LIMIT 1").get();
+if (!owner) throw new Error('대표원장 계정이 없어 데모 데이터를 정리할 수 없습니다.');
 
 db.exec('PRAGMA foreign_keys = OFF;');
-for (const t of ['patient_stats', 'attendance', 'attendance_badges', 'attendance_scans',
-  'scanner_sessions', 'signup_requests', 'leave_requests', 'overtime_requests', 'audit_log', 'sessions']) {
+for (const t of ['patient_stats', 'late_reviews', 'attendance', 'clinic_holidays', 'holiday_years', 'work_overrides', 'staff_weekly_schedules', 'attendance_badges', 'attendance_scans',
+  'scanner_sessions', 'signup_requests', 'leave_requests', 'leave_entitlements', 'overtime_requests', 'audit_log', 'sessions']) {
   db.prepare(`DELETE FROM ${t}`).run();
 }
 db.prepare('DELETE FROM users WHERE id != ?').run(owner.id);

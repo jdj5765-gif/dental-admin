@@ -49,13 +49,51 @@ function eachDate(start, end) {
   return out;
 }
 
-/** 연차 사용일수 계산: 근무요일만 카운트, 반차 0.5일, 시간차는 시간/일근무시간 */
-function calcLeaveDays({ type, start_date, end_date, hours }, workDays) {
-  const days = new Set(String(workDays || get('work_days')).split(',').map((s) => Number(s.trim())));
-  const isWorkDay = (ds) => {
-    const wd = new Date(ds + 'T00:00:00Z').getUTCDay(); // 0=일
-    return days.has(wd === 0 ? 7 : wd);
+function shiftDate(date, delta) {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+}
+
+function weeklyScheduleConfigured(userId) {
+  return db.prepare('SELECT COUNT(*) AS n FROM staff_weekly_schedules WHERE user_id=?')
+    .get(userId).n === 7;
+}
+
+function effectiveSchedule(user, date) {
+  const override = db.prepare(`SELECT is_workday,work_start,work_end,note
+    FROM work_overrides WHERE user_id=? AND work_date=?`).get(user.id, date);
+  if (override) return {
+    workday: Boolean(override.is_workday),
+    start: override.work_start || user.work_start,
+    end: override.work_end || user.work_end,
+    source: 'override', note: override.note,
+    overnight: Boolean(override.is_workday && override.work_start && override.work_end && override.work_end <= override.work_start),
   };
+  const holiday = db.prepare('SELECT name FROM clinic_holidays WHERE work_date=? AND closed=1').get(date);
+  if (holiday) return {
+    workday: false, start: user.work_start, end: user.work_end,
+    source: 'holiday', note: holiday.name, overnight: false,
+  };
+  const workDays = new Set(String(user.work_days || get('work_days')).split(',').map(Number));
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+  const weekly = db.prepare(`SELECT is_workday,work_start,work_end FROM staff_weekly_schedules
+    WHERE user_id=? AND weekday=?`).get(user.id, weekday);
+  if (weekly) return {
+    workday: Boolean(weekly.is_workday), start: weekly.work_start, end: weekly.work_end,
+    source: 'weekly', note: '',
+    overnight: Boolean(weekly.is_workday && weekly.work_end <= weekly.work_start),
+  };
+  const workday = workDays.has(weekday);
+  return {
+    workday, start: user.work_start, end: user.work_end,
+    source: 'legacy', note: '', overnight: workday && user.work_end <= user.work_start,
+  };
+}
+
+/** 연차 사용일수 계산: 근무요일만 카운트, 반차 0.5일, 시간차는 시간/일근무시간 */
+function calcLeaveDays({ type, start_date, end_date, hours }, user) {
+  const isWorkDay = (date) => effectiveSchedule(user, date).workday;
   if ((type === 'half_am' || type === 'half_pm' || type === 'hourly') && !isWorkDay(start_date)) return 0;
   if (type === 'half_am' || type === 'half_pm') return 0.5;
   if (type === 'hourly') {
@@ -66,29 +104,32 @@ function calcLeaveDays({ type, start_date, end_date, hours }, workDays) {
 }
 
 function leaveSummary(userId, year = today().slice(0, 4)) {
-  const u = db.prepare('SELECT annual_total FROM users WHERE id=?').get(userId);
+  const entitlement = db.prepare(`SELECT days,confirmed_at FROM leave_entitlements
+    WHERE user_id=? AND year=?`).get(userId, year);
   const used = db.prepare(`SELECT COALESCE(SUM(days),0) AS d FROM leave_requests
                            WHERE user_id=? AND status='approved' AND substr(start_date,1,4)=?`).get(userId, year).d;
   const pending = db.prepare(`SELECT COALESCE(SUM(days),0) AS d FROM leave_requests
                               WHERE user_id=? AND status='pending' AND substr(start_date,1,4)=?`).get(userId, year).d;
-  const total = u ? u.annual_total : 0;
+  const total = entitlement ? entitlement.days : 0;
   return {
     total,
     used: Math.round(used * 100) / 100,
     pending: Math.round(pending * 100) / 100,
     remain: Math.round((total - used) * 100) / 100,
+    confirmed: Boolean(entitlement && entitlement.confirmed_at),
   };
 }
 
 /** 지각 분 계산 (유예시간 반영) */
-function calcLate(scheduledIn, actualIn) {
+function calcLate(scheduledIn, actualIn, afterMidnight = false) {
   const grace = Number(get('late_grace_minutes') || 0);
   const s = toMinutes(scheduledIn), a = toMinutes(actualIn);
   if (s === null || a === null) return 0;
-  return Math.max(0, a - s - grace);
+  return Math.max(0, a + (afterMidnight ? 1440 : 0) - s - grace);
 }
 
 module.exports = {
   get, setSetting, allSettings, audit, koreanStamp, today, nowTime, thisMonth, shiftMonth,
-  toMinutes, diffMinutes, eachDate, calcLeaveDays, leaveSummary, calcLate, pad,
+  toMinutes, diffMinutes, eachDate, shiftDate, effectiveSchedule, weeklyScheduleConfigured,
+  calcLeaveDays, leaveSummary, calcLate, pad,
 };

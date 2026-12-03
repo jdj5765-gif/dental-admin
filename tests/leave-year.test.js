@@ -20,15 +20,31 @@ test('leave balances are yearly and approval cannot overbook', (t) => {
     annual_total: 1, password: 'staff-test-12345',
   }).id;
   const staff = db.prepare('SELECT * FROM users WHERE id=?').get(id);
+  A.setWeeklySchedule(owner, id, { rows: Array.from({ length: 7 }, (_, index) => ({
+    weekday: index + 1, is_workday: index < 5,
+    work_start: index < 5 ? '09:00' : null, work_end: index < 5 ? '18:00' : null,
+  })) });
+  for (const year of ['2025', '2026']) {
+    A.saveHoliday(owner, { work_date: `${year}-01-01`, name: '신정' });
+    A.confirmHolidayYear(owner, year);
+  }
+  assert.equal(L.leaveSummary(id, '2025').confirmed, false);
+  assert.throws(() => A.createLeave(staff, { type: 'annual', start_date: '2025-06-12' }), /먼저 확인/);
+  A.setLeaveEntitlement(owner, id, '2025', { days: 1 });
   const old = A.createLeave(staff, { type: 'annual', start_date: '2025-06-12' });
   A.decide('leave', owner, old.id, { status: 'approved' });
-  assert.deepEqual(L.leaveSummary(id, '2026'), { total: 1, used: 0, pending: 0, remain: 1 });
+  assert.deepEqual(L.leaveSummary(id, '2026'), { total: 1, used: 0, pending: 0, remain: 1, confirmed: true });
   const first = A.createLeave(staff, { type: 'annual', start_date: '2026-06-12' });
   const second = A.createLeave(staff, { type: 'annual', start_date: '2026-06-19' });
   A.decide('leave', owner, first.id, { status: 'approved' });
   assert.throws(() => A.decide('leave', owner, second.id, { status: 'approved' }), /잔여 연차/);
   assert.equal(db.prepare('SELECT status FROM leave_requests WHERE id=?').get(second.id).status, 'pending');
-  assert.deepEqual(L.leaveSummary(id, '2026'), { total: 1, used: 1, pending: 1, remain: 0 });
+  assert.deepEqual(L.leaveSummary(id, '2026'), { total: 1, used: 1, pending: 1, remain: 0, confirmed: true });
+  A.setLeaveEntitlement(owner, id, '2027', { days: 3 });
+  assert.equal(L.leaveSummary(id, '2025').total, 1);
+  assert.equal(L.leaveSummary(id, '2026').total, 1);
+  assert.equal(L.leaveSummary(id, '2027').total, 3);
+  assert.throws(() => A.setLeaveEntitlement(owner, id, '2026', { days: 0 }), /승인된 연차/);
   assert.throws(() => A.createLeave(staff, {
     type: 'annual', start_date: '2026-12-31', end_date: '2027-01-01',
   }), /연도별/);
@@ -42,6 +58,10 @@ test('leave balances are yearly and approval cannot overbook', (t) => {
     annual_total: 40, password: 'staff-test-12345',
   }).id;
   const spanningStaff = db.prepare('SELECT * FROM users WHERE id=?').get(spanningUserId);
+  A.setWeeklySchedule(owner, spanningUserId, { rows: Array.from({ length: 7 }, (_, index) => ({
+    weekday: index + 1, is_workday: index < 5,
+    work_start: index < 5 ? '09:00' : null, work_end: index < 5 ? '18:00' : null,
+  })) });
   const spanning = A.createLeave(spanningStaff, {
     type: 'annual', start_date: '2026-01-30', end_date: '2026-03-02',
   });

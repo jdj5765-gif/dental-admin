@@ -6,6 +6,9 @@ const path = require('node:path');
 const db = new DatabaseSync(process.env.DENTAL_DB_PATH || path.join(__dirname, 'data.db'));
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
+const hadLeaveEntitlements = Boolean(db.prepare(
+  "SELECT 1 FROM sqlite_master WHERE type='table' AND name='leave_entitlements'"
+).get());
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
@@ -22,6 +25,7 @@ CREATE TABLE IF NOT EXISTS users (
   annual_total REAL NOT NULL DEFAULT 15,
   pw_salt      TEXT NOT NULL,
   pw_hash      TEXT NOT NULL,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
   created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -58,6 +62,15 @@ CREATE TABLE IF NOT EXISTS leave_requests (
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
+CREATE TABLE IF NOT EXISTS leave_entitlements (
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  year         TEXT NOT NULL CHECK (length(year)=4),
+  days         REAL NOT NULL CHECK (days>=0 AND days<=365),
+  confirmed_by INTEGER REFERENCES users(id),
+  confirmed_at TEXT,
+  PRIMARY KEY (user_id, year)
+);
+
 CREATE TABLE IF NOT EXISTS overtime_requests (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -66,7 +79,13 @@ CREATE TABLE IF NOT EXISTS overtime_requests (
   end_time   TEXT NOT NULL,
   minutes    INTEGER NOT NULL DEFAULT 0,
   reason     TEXT NOT NULL DEFAULT '',
-  status     TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','canceled')),
+  status     TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','canceled','recorded')),
+  source     TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','qr')),
+  approval_path TEXT NOT NULL DEFAULT 'two_stage' CHECK (approval_path IN ('two_stage','owner_only','none')),
+  manager_confirmed_by INTEGER REFERENCES users(id),
+  manager_confirmed_at TEXT,
+  final_confirmed_by INTEGER REFERENCES users(id),
+  final_confirmed_at TEXT,
   decided_by INTEGER REFERENCES users(id),
   decided_at TEXT,
   decide_note TEXT NOT NULL DEFAULT '',
@@ -80,6 +99,8 @@ CREATE TABLE IF NOT EXISTS attendance (
   scheduled_in TEXT NOT NULL,
   actual_in    TEXT,
   actual_out   TEXT,
+  actual_in_at TEXT,
+  actual_out_at TEXT,
   late_minutes INTEGER NOT NULL DEFAULT 0,
   late_reason  TEXT NOT NULL DEFAULT '',
   excused      INTEGER NOT NULL DEFAULT 0,
@@ -87,6 +108,70 @@ CREATE TABLE IF NOT EXISTS attendance (
   updated_by   INTEGER REFERENCES users(id),
   updated_at   TEXT,
   UNIQUE (user_id, work_date)
+);
+
+CREATE TABLE IF NOT EXISTS late_reviews (
+  attendance_id INTEGER PRIMARY KEY REFERENCES attendance(id) ON DELETE CASCADE,
+  status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','recorded')),
+  approval_path TEXT NOT NULL DEFAULT 'two_stage' CHECK (approval_path IN ('two_stage','owner_only','none')),
+  manager_confirmed_by INTEGER REFERENCES users(id),
+  manager_confirmed_at TEXT,
+  final_confirmed_by INTEGER REFERENCES users(id),
+  final_confirmed_at TEXT,
+  note          TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS clinic_holidays (
+  work_date  TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  closed     INTEGER NOT NULL DEFAULT 1 CHECK (closed IN (0,1)),
+  note       TEXT NOT NULL DEFAULT '',
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS holiday_years (
+  year TEXT PRIMARY KEY CHECK (length(year)=4),
+  source_url TEXT,
+  fetched_at TEXT,
+  import_count INTEGER NOT NULL DEFAULT 0,
+  provisional INTEGER NOT NULL DEFAULT 0,
+  reviewed_by INTEGER REFERENCES users(id),
+  reviewed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS work_overrides (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  work_date  TEXT NOT NULL,
+  is_workday INTEGER NOT NULL CHECK (is_workday IN (0,1)),
+  work_start TEXT,
+  work_end   TEXT,
+  note       TEXT NOT NULL DEFAULT '',
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  UNIQUE (user_id,work_date)
+);
+
+CREATE TABLE IF NOT EXISTS staff_weekly_schedules (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  weekday INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 7),
+  is_workday INTEGER NOT NULL CHECK (is_workday IN (0,1)),
+  work_start TEXT,
+  work_end TEXT,
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  PRIMARY KEY (user_id,weekday)
+);
+
+CREATE TABLE IF NOT EXISTS clinic_weekly_hours (
+  weekday INTEGER PRIMARY KEY CHECK (weekday BETWEEN 1 AND 7),
+  is_open INTEGER NOT NULL CHECK (is_open IN (0,1)),
+  open_time TEXT,
+  close_time TEXT,
+  lunch_start TEXT,
+  lunch_end TEXT
 );
 
 -- 직원 배지는 출퇴근 확인에만 사용한다. 로그인 권한은 담지 않는다.
@@ -149,11 +234,76 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_att_date   ON attendance(work_date);
+CREATE INDEX IF NOT EXISTS idx_schedule_date ON work_overrides(work_date);
 CREATE INDEX IF NOT EXISTS idx_att_scan_user ON attendance_scans(user_id, scanned_at);
 CREATE INDEX IF NOT EXISTS idx_leave_user ON leave_requests(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_ot_user    ON overtime_requests(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_late_review_status ON late_reviews(status);
 CREATE INDEX IF NOT EXISTS idx_stats_date ON patient_stats(stat_date);
 `);
+
+// 기존 근태 기록은 시간 문자열을 보존하고, 새 QR 기록부터 절대 시각도 남긴다.
+const attendanceColumns = new Set(db.prepare('PRAGMA table_info(attendance)').all().map((c) => c.name));
+if (!attendanceColumns.has('actual_in_at')) db.exec('ALTER TABLE attendance ADD COLUMN actual_in_at TEXT;');
+if (!attendanceColumns.has('actual_out_at')) db.exec('ALTER TABLE attendance ADD COLUMN actual_out_at TEXT;');
+const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+if (!userColumns.has('must_change_password'))
+  db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;');
+const holidayColumns = new Set(db.prepare('PRAGMA table_info(clinic_holidays)').all().map((c) => c.name));
+if (!holidayColumns.has('source')) db.exec("ALTER TABLE clinic_holidays ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';");
+if (!holidayColumns.has('source_url')) db.exec('ALTER TABLE clinic_holidays ADD COLUMN source_url TEXT;');
+if (!holidayColumns.has('fetched_at')) db.exec('ALTER TABLE clinic_holidays ADD COLUMN fetched_at TEXT;');
+const overtimeColumns = new Set(db.prepare('PRAGMA table_info(overtime_requests)').all().map((c) => c.name));
+for (const column of ['manager_confirmed_by', 'manager_confirmed_at', 'final_confirmed_by', 'final_confirmed_at']) {
+  if (!overtimeColumns.has(column))
+    db.exec(`ALTER TABLE overtime_requests ADD COLUMN ${column} ${column.endsWith('_by') ? 'INTEGER REFERENCES users(id)' : 'TEXT'};`);
+}
+if (!overtimeColumns.has('source'))
+  db.exec("ALTER TABLE overtime_requests ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';");
+if (!overtimeColumns.has('approval_path'))
+  db.exec("ALTER TABLE overtime_requests ADD COLUMN approval_path TEXT NOT NULL DEFAULT 'two_stage';");
+const overtimeSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='overtime_requests'").get().sql;
+if (!overtimeSchema.includes("'recorded'")) {
+  db.exec('PRAGMA foreign_keys=OFF;');
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`CREATE TABLE overtime_requests_migration (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      work_date TEXT NOT NULL,start_time TEXT NOT NULL,end_time TEXT NOT NULL,
+      minutes INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','canceled','recorded')),
+      source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','qr')),
+      approval_path TEXT NOT NULL DEFAULT 'two_stage' CHECK (approval_path IN ('two_stage','owner_only','none')),
+      manager_confirmed_by INTEGER REFERENCES users(id),manager_confirmed_at TEXT,
+      final_confirmed_by INTEGER REFERENCES users(id),final_confirmed_at TEXT,
+      decided_by INTEGER REFERENCES users(id),decided_at TEXT,
+      decide_note TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+    INSERT INTO overtime_requests_migration
+      (id,user_id,work_date,start_time,end_time,minutes,reason,status,source,approval_path,
+       manager_confirmed_by,manager_confirmed_at,final_confirmed_by,final_confirmed_at,
+       decided_by,decided_at,decide_note,created_at)
+    SELECT id,user_id,work_date,start_time,end_time,minutes,reason,status,source,approval_path,
+           manager_confirmed_by,manager_confirmed_at,final_confirmed_by,final_confirmed_at,
+           decided_by,decided_at,decide_note,created_at FROM overtime_requests;
+    DROP TABLE overtime_requests;
+    ALTER TABLE overtime_requests_migration RENAME TO overtime_requests;`);
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  } finally {
+    db.exec('PRAGMA foreign_keys=ON;');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_ot_user ON overtime_requests(user_id,status);');
+  if (db.prepare('PRAGMA foreign_key_check').all().length)
+    throw new Error('초과근무 상태 마이그레이션 후 외래 키 검사에 실패했습니다.');
+}
+db.exec(`INSERT OR IGNORE INTO late_reviews (attendance_id,status,approval_path)
+  SELECT a.id,CASE WHEN u.role='owner' THEN 'recorded' ELSE 'pending' END,
+    CASE WHEN u.role='owner' THEN 'none' WHEN u.role='manager' THEN 'owner_only' ELSE 'two_stage' END
+  FROM attendance a JOIN users u ON u.id=a.user_id WHERE a.late_minutes>0;`);
 
 // 기존 설치본의 users CHECK 제약을 확장한다. 외래 키가 붙은 다른 테이블은 보존한다.
 const usersSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get().sql;
@@ -175,13 +325,14 @@ if (!usersSchema.includes("'director'")) {
       annual_total REAL NOT NULL DEFAULT 15,
       pw_salt      TEXT NOT NULL,
       pw_hash      TEXT NOT NULL,
+      must_change_password INTEGER NOT NULL DEFAULT 0,
       created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
     );
     INSERT INTO users_role_migration
       (id,username,name,role,position,hire_date,status,work_start,work_end,work_days,
-       annual_total,pw_salt,pw_hash,created_at)
+       annual_total,pw_salt,pw_hash,must_change_password,created_at)
     SELECT id,username,name,role,position,hire_date,status,work_start,work_end,work_days,
-           annual_total,pw_salt,pw_hash,created_at FROM users;
+           annual_total,pw_salt,pw_hash,must_change_password,created_at FROM users;
     DROP TABLE users;
     ALTER TABLE users_role_migration RENAME TO users;`);
     db.exec('COMMIT;');
@@ -193,6 +344,18 @@ if (!usersSchema.includes("'director'")) {
   }
   const violations = db.prepare('PRAGMA foreign_key_check').all();
   if (violations.length) throw new Error('사용자 권한 마이그레이션 후 외래 키 검사에 실패했습니다.');
+}
+
+// 기존 설치본의 과거 연차 지급일수를 연도별로 보존하되, 관리자가 확인하기 전에는 사용하지 않는다.
+if (!hadLeaveEntitlements) {
+  const year = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', year: 'numeric' })
+    .format(new Date());
+  db.prepare(`INSERT INTO leave_entitlements (user_id,year,days)
+    SELECT u.id, y.year, u.annual_total FROM users u
+    CROSS JOIN (
+      SELECT DISTINCT substr(start_date,1,4) AS year FROM leave_requests
+      UNION SELECT ?
+    ) y WHERE y.year GLOB '[0-9][0-9][0-9][0-9]'`).run(year);
 }
 
 function hashPassword(pw, salt) {
@@ -215,6 +378,19 @@ const DEFAULT_SETTINGS = {
   annual_hours_per_day: '8',
   approver_role: 'owner', // 승인 권한: owner | owner_manager
 };
+
+const CLINIC_HOURS = [
+  [1,1,'10:00','21:00','13:00','14:30'],
+  [2,1,'10:00','19:00','13:00','14:30'],
+  [3,1,'10:00','19:00','13:00','14:30'],
+  [4,1,'10:00','21:00','13:00','14:30'],
+  [5,1,'10:00','18:30','13:00','14:30'],
+  [6,1,'09:30','14:00',null,null],
+  [7,0,null,null,null,null],
+];
+for (const row of CLINIC_HOURS)
+  db.prepare(`INSERT OR IGNORE INTO clinic_weekly_hours
+    (weekday,is_open,open_time,close_time,lunch_start,lunch_end) VALUES (?,?,?,?,?,?)`).run(...row);
 
 function seed() {
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {

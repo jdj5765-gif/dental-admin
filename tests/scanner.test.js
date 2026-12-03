@@ -36,10 +36,19 @@ test('QR attendance is scoped, one-way, and revocable', async (t) => {
   assert.equal(ownerLogin.status, 200);
   const ownerAuth = `Bearer ${ownerLogin.data.token}`;
   const created = await request('POST', '/api/staff', {
-    username: 'badge_test', name: '테스트 직원', hire_date: '2026-01-01', password: 'test1234',
+    username: 'badge_test', name: '테스트 직원', hire_date: '2026-01-01', password: 'test1234', annual_total: 15,
   }, ownerAuth);
   assert.equal(created.status, 200);
   const id = created.data.id;
+  const weekly = await request('PUT', `/api/staff/${id}/weekly-schedule`, { rows:
+    Array.from({ length: 7 }, (_, index) => ({ weekday: index + 1,
+      is_workday: index < 5, work_start: index < 5 ? '09:00' : null,
+      work_end: index < 5 ? '18:00' : null })) }, ownerAuth);
+  assert.equal(weekly.status, 200);
+  const year = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }).slice(0, 4);
+  assert.equal((await request('POST', '/api/holidays',
+    { work_date: `${year}-01-01`, name: '신정' }, ownerAuth)).status, 200);
+  assert.equal((await request('POST', `/api/holiday-years/${year}/confirm`, {}, ownerAuth)).status, 200);
   const original = db.prepare('SELECT token FROM attendance_badges WHERE user_id=?').get(id).token;
   assert.match(original, /^DBA1\.[A-Za-z0-9_-]{43}$/);
 
@@ -112,4 +121,13 @@ test('QR attendance is scoped, one-way, and revocable', async (t) => {
   assert.equal(revoke.status, 200);
   assert.equal(revoke.data.revoked, 1);
   assert.equal((await request('POST', '/api/attendance/scan', { code: replacement }, `Scanner ${lost.data.token}`)).status, 401);
+
+  const pairedBeforePasswordChange = await request('POST', '/api/scanner/session', {}, ownerAuth);
+  assert.equal((await request('POST', '/api/staff/1/password',
+    { password: 'new-owner-pass-12345' }, ownerAuth)).status, 200);
+  assert.equal((await request('GET', '/api/me', null, ownerAuth)).status, 401);
+  assert.equal((await request('POST', '/api/attendance/scan', { code: replacement },
+    `Scanner ${pairedBeforePasswordChange.data.token}`)).status, 401);
+  assert.equal((await request('POST', '/api/login',
+    { username: 'wonjang', password: 'new-owner-pass-12345' })).status, 200);
 });

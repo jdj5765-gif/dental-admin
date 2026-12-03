@@ -9,7 +9,7 @@
     "test": "node --test",
     "demo": "node seed-demo.js",
     "clear": "node clear-demo.js",
-    "reset": "node -e \"require('fs').rmSync('data.db',{force:true});require('fs').rmSync('data.db-wal',{force:true});require('fs').rmSync('data.db-shm',{force:true});console.log('초기화 완료')\""
+    "reset": "node reset-demo.js"
   },
   "engines": {
     "node": "24.x"

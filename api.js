@@ -12,7 +12,7 @@ const denied = () => { throw new HttpError(403, '권한이 없습니다.'); };
 
 const isManagerUp = (u) => u.role === 'owner' || u.role === 'manager';
 const isOwner = (u) => u.role === 'owner';
-const canViewAll = (u) => isManagerUp(u) || u.role === 'director';
+const canViewAll = (u) => isManagerUp(u);
 const canApprove = (u) =>
   L.get('approver_role') === 'owner_manager' ? isManagerUp(u) : isOwner(u);
 
@@ -52,6 +52,7 @@ function publicUser(u) {
     id: u.id, username: u.username, name: u.name, role: u.role, position: u.position,
     hire_date: u.hire_date, status: u.status, work_start: u.work_start, work_end: u.work_end,
     work_days: u.work_days, annual_total: u.annual_total,
+    must_change_password: Boolean(u.must_change_password),
   };
 }
 
@@ -83,6 +84,7 @@ function monthSum(month) {
 
 function dashboard(user, q) {
   const month = q.month || L.thisMonth();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) bad('조회 월이 올바르지 않습니다.');
   const staffOnly = !canViewAll(user);
 
   const staff = db.prepare(`SELECT ${USER_COLS} FROM users WHERE status!='resigned' ORDER BY role, name`).all();
@@ -91,19 +93,27 @@ function dashboard(user, q) {
 
   const mine = staffOnly ? ` AND user_id=${user.id}` : '';
   const overtime = db.prepare(`SELECT COALESCE(SUM(minutes),0) AS m, COUNT(*) AS c
-    FROM overtime_requests WHERE status='approved' AND substr(work_date,1,7)=?${mine}`).get(month);
+    FROM overtime_requests WHERE status IN ('approved','recorded') AND substr(work_date,1,7)=?${mine}`).get(month);
   const otByUser = db.prepare(`SELECT u.id, u.name, COALESCE(SUM(o.minutes),0) AS minutes
     FROM users u LEFT JOIN overtime_requests o
-      ON o.user_id=u.id AND o.status='approved' AND substr(o.work_date,1,7)=?
+      ON o.user_id=u.id AND o.status IN ('approved','recorded') AND substr(o.work_date,1,7)=?
     WHERE u.status!='resigned'${staffOnly ? ` AND u.id=${user.id}` : ''}
     GROUP BY u.id ORDER BY minutes DESC`).all(month);
 
   const mineA = staffOnly ? ` AND a.user_id=${user.id}` : '';
   const late = db.prepare(`SELECT COUNT(*) AS c, COALESCE(SUM(a.late_minutes),0) AS m
-    FROM attendance a WHERE a.late_minutes>0 AND a.excused=0 AND substr(a.work_date,1,7)=?${mineA}`).get(month);
+    FROM attendance a JOIN late_reviews r ON r.attendance_id=a.id
+    WHERE a.late_minutes>0 AND a.excused=0 AND r.status IN ('approved','recorded')
+      AND substr(a.work_date,1,7)=?${mineA}`).get(month);
   const lateList = db.prepare(`SELECT a.*, u.name FROM attendance a JOIN users u ON u.id=a.user_id
-    WHERE a.late_minutes>0 AND substr(a.work_date,1,7)=?${mineA}
+    JOIN late_reviews r ON r.attendance_id=a.id
+    WHERE a.late_minutes>0 AND a.excused=0 AND r.status IN ('approved','recorded')
+      AND substr(a.work_date,1,7)=?${mineA}
     ORDER BY a.work_date DESC LIMIT 20`).all(month);
+  const pendingLate = db.prepare(`SELECT r.*,a.work_date,a.late_minutes,u.name
+    FROM late_reviews r JOIN attendance a ON a.id=r.attendance_id
+    JOIN users u ON u.id=a.user_id WHERE r.status='pending'${mineA}
+    ORDER BY a.work_date DESC LIMIT 50`).all();
 
   const mineR = staffOnly ? ` AND r.user_id=${user.id}` : '';
   const pendingLeave = db.prepare(`SELECT r.*, u.name FROM leave_requests r JOIN users u ON u.id=r.user_id
@@ -118,7 +128,7 @@ function dashboard(user, q) {
     month,
     leaves, overtime: { minutes: overtime.m, count: overtime.c, byUser: otByUser },
     late: { count: late.c, minutes: late.m, list: lateList },
-    pending: { leave: pendingLeave, overtime: pendingOt },
+    pending: { leave: pendingLeave, overtime: pendingOt, late: pendingLate },
     myToday, canApprove: canApprove(user), today: L.today(),
   };
 }
@@ -126,10 +136,12 @@ function dashboard(user, q) {
 /* --------------------------------- 직원 관리 -------------------------------- */
 
 function listStaff(user, q) {
+  const year = q.year ? validLeaveYear(q.year) : L.today().slice(0, 4);
   const rows = canViewAll(user)
     ? db.prepare(`SELECT ${USER_COLS} FROM users ${q.all === '1' ? '' : "WHERE status!='resigned'"} ORDER BY role, name`).all()
     : db.prepare(`SELECT ${USER_COLS} FROM users WHERE id=?`).all(user.id);
-  return rows.map((r) => ({ ...r, leave: L.leaveSummary(r.id) }));
+  return rows.map((r) => ({ ...r, leave: L.leaveSummary(r.id, year),
+    schedule_configured: L.weeklyScheduleConfigured(r.id) }));
 }
 
 function createStaff(user, b) {
@@ -143,25 +155,122 @@ function createStaff(user, b) {
       db.prepare('SELECT 1 FROM signup_requests WHERE username=?').get(b.username))
     bad('이미 사용 중인 아이디입니다.');
   if (!b.password || String(b.password).length < 8) bad('초기 비밀번호는 8자 이상 입력하세요.');
+  const name = validStaffName(b.name);
+  const hireDate = validHireDate(b.hire_date);
+  const position = validPosition(b.position);
+  const status = String(b.status || 'active');
+  if (!['active', 'leave', 'resigned'].includes(status)) bad('올바른 근무 상태를 선택하세요.');
+  const workStart = validTime(b.work_start || L.get('work_start'), '출근시간');
+  const workEnd = validTime(b.work_end || L.get('work_end'), '퇴근시간');
+  const workDays = validWorkDays(b.work_days || L.get('work_days'));
+  const entitlementDays = validEntitlementDays(b.annual_total);
   const { salt, hash } = hashPassword(String(b.password));
-  const r = db.prepare(`INSERT INTO users
-    (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-    b.username, b.name, role, b.position || '', b.hire_date, b.status || 'active',
-    b.work_start || L.get('work_start'), b.work_end || L.get('work_end'),
-    b.work_days || L.get('work_days'), Number(b.annual_total ?? L.get('annual_default')), salt, hash);
-  issueBadge(Number(r.lastInsertRowid));
-  L.audit(user, 'staff.create', 'user', r.lastInsertRowid, `${b.name} (${role})`);
-  return { id: Number(r.lastInsertRowid) };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const r = db.prepare(`INSERT INTO users
+      (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      b.username, name, role, position, hireDate, status,
+      workStart, workEnd, workDays, entitlementDays, salt, hash);
+    const id = Number(r.lastInsertRowid);
+    issueBadge(id);
+    saveLeaveEntitlement(user, id, L.today().slice(0, 4), entitlementDays);
+    L.audit(user, 'staff.create', 'user', id, `${name} (${role})`);
+    db.exec('COMMIT');
+    return { id };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
-function validHireDate(value) {
+function validDate(value, label = '날짜') {
   const date = String(value || '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) bad('입사일을 YYYY-MM-DD 형식으로 입력하세요.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) bad(`${label}를 YYYY-MM-DD 형식으로 입력하세요.`);
   const parsed = new Date(`${date}T00:00:00Z`);
   if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date)
-    bad('올바른 입사일을 입력하세요.');
+    bad(`올바른 ${label}를 입력하세요.`);
   return date;
+}
+const validHireDate = (value) => validDate(value, '입사일');
+
+function validTime(value, label = '시간') {
+  const time = String(value || '');
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) bad(`${label}을 HH:MM 형식으로 입력하세요.`);
+  return time;
+}
+
+function validWorkDays(value) {
+  const days = String(value || '').split(',').map((s) => s.trim());
+  if (!days.length || days.some((s) => !/^[1-7]$/.test(s)) || new Set(days).size !== days.length)
+    bad('근무요일은 1~7의 숫자를 쉼표로 구분해 입력하세요.');
+  return days.map(Number).sort((a, b) => a - b).join(',');
+}
+
+function validStaffName(value) {
+  const name = String(value || '').trim();
+  if (name.length < 2 || name.length > 50 || /[\x00-\x1f\x7f]/.test(name))
+    bad('이름은 2~50자로 입력하세요.');
+  return name;
+}
+
+function validPosition(value) {
+  const position = String(value || '').trim();
+  if (position.length > 80 || /[\x00-\x1f\x7f]/.test(position))
+    bad('직책은 80자 이내로 입력하세요.');
+  return position;
+}
+
+function validLeaveYear(value) {
+  const year = String(value || '');
+  if (!/^\d{4}$/.test(year)) bad('연도를 4자리로 입력하세요.');
+  return year;
+}
+
+function validEntitlementDays(value) {
+  if (value === '' || value === null || value === undefined) bad('지급 연차 일수를 입력하세요.');
+  const days = Number(value);
+  if (!Number.isFinite(days) || days < 0 || days > 365 ||
+      Math.abs(days * 100 - Math.round(days * 100)) > 1e-8)
+    bad('지급 연차는 0~365일 사이, 소수 둘째 자리까지 입력하세요.');
+  return days;
+}
+
+function saveLeaveEntitlement(actor, userId, year, days) {
+  db.prepare(`INSERT INTO leave_entitlements (user_id,year,days,confirmed_by,confirmed_at)
+    VALUES (?,?,?,?,datetime('now','localtime'))
+    ON CONFLICT(user_id,year) DO UPDATE SET days=excluded.days,
+      confirmed_by=excluded.confirmed_by, confirmed_at=excluded.confirmed_at`)
+    .run(userId, year, days, actor.id);
+  L.audit(actor, 'leave.entitlement', 'user', userId, `${year}년 지급 연차 ${days}일 확인`);
+}
+
+function getLeaveEntitlement(user, id, yearInput) {
+  const year = validLeaveYear(yearInput);
+  if (!canViewAll(user) && user.id !== id) denied();
+  if (!db.prepare('SELECT 1 FROM users WHERE id=?').get(id))
+    throw new HttpError(404, '직원을 찾을 수 없습니다.');
+  return { year, ...L.leaveSummary(id, year) };
+}
+
+function setLeaveEntitlement(user, id, yearInput, input) {
+  if (!isManagerUp(user)) denied();
+  const target = db.prepare('SELECT role,name FROM users WHERE id=?').get(id);
+  if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
+  if (!isOwner(user) && target.role !== 'staff') denied();
+  const year = validLeaveYear(yearInput);
+  const days = validEntitlementDays(input && input.days);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const summary = L.leaveSummary(id, year);
+    if (days < summary.used) bad(`이미 승인된 연차 ${summary.used}일보다 적게 설정할 수 없습니다.`);
+    saveLeaveEntitlement(user, id, year, days);
+    db.exec('COMMIT');
+    return getLeaveEntitlement(user, id, year);
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 function registerSignup(input) {
@@ -194,8 +303,8 @@ function approveSignup(user, id, input) {
   if (!isManagerUp(user)) denied();
   const b = input && typeof input === 'object' ? input : {};
   const hireDate = validHireDate(b.hire_date);
-  const position = String(b.position || '').trim();
-  if (position.length > 80 || /[\x00-\x1f\x7f]/.test(position)) bad('직책은 80자 이내로 입력하세요.');
+  const position = validPosition(b.position);
+  const entitlementDays = validEntitlementDays(b.annual_total);
   db.exec('BEGIN IMMEDIATE');
   try {
     const request = db.prepare('SELECT * FROM signup_requests WHERE id=?').get(id);
@@ -206,10 +315,11 @@ function approveSignup(user, id, input) {
       (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
       VALUES (?,?,'staff',? ,?,'active',?,?,?,?,?,?)`).run(
       request.username, request.name, position, hireDate,
-      L.get('work_start'), L.get('work_end'), L.get('work_days'), Number(L.get('annual_default')),
+      L.get('work_start'), L.get('work_end'), L.get('work_days'), entitlementDays,
       request.pw_salt, request.pw_hash);
     const userId = Number(result.lastInsertRowid);
     issueBadge(userId);
+    saveLeaveEntitlement(user, userId, L.today().slice(0, 4), entitlementDays);
     db.prepare('DELETE FROM signup_requests WHERE id=?').run(id);
     L.audit(user, 'staff.signup-approve', 'user', userId, `${request.name} 가입 승인`);
     db.exec('COMMIT');
@@ -278,6 +388,24 @@ async function rotateBadge(user, id) {
 const scannerHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
 const localStamp = L.koreanStamp;
 
+function attendanceContext(user, now = new Date()) {
+  const stamp = localStamp(now);
+  const previousDate = L.shiftDate(stamp.date, -1);
+  const previousSchedule = L.effectiveSchedule(user, previousDate);
+  if (previousSchedule.workday && previousSchedule.overnight) {
+    const previous = db.prepare('SELECT actual_in,actual_out FROM attendance WHERE user_id=? AND work_date=?')
+      .get(user.id, previousDate);
+    const minute = L.toMinutes(stamp.time);
+    const endMinute = L.toMinutes(previousSchedule.end);
+    const openShift = previous && previous.actual_in && !previous.actual_out;
+    const cutoff = openShift ? Math.min(endMinute + 240, 12 * 60) : endMinute;
+    if (minute <= cutoff && (!previous || openShift))
+      return { date: previousDate, time: stamp.time, schedule: previousSchedule, afterMidnight: true };
+  }
+  return { date: stamp.date, time: stamp.time,
+    schedule: L.effectiveSchedule(user, stamp.date), afterMidnight: false };
+}
+
 function createScannerSession(user) {
   if (!isManagerUp(user)) denied();
   const token = crypto.randomBytes(32).toString('base64url');
@@ -327,7 +455,11 @@ function scanAttendance(token, body) {
   if (!target || target.status !== 'active') bad('사용할 수 없는 직원 QR입니다.');
 
   const now = new Date();
-  const { date, time } = localStamp(now);
+  const { date, time, schedule, afterMidnight } = attendanceContext(target, now);
+  if (!L.weeklyScheduleConfigured(target.id) && schedule.source !== 'override')
+    bad('직원별 요일 근무표를 먼저 등록해야 출퇴근 QR을 사용할 수 있습니다.');
+  if (!schedule.workday) bad('예정 근무일이 아닙니다. 출근하려면 직원별 날짜 근무 일정을 먼저 등록하세요.');
+  requireHolidayReview(date);
   const scannedAt = now.toISOString();
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -340,15 +472,24 @@ function scanAttendance(token, body) {
     if (!exist || !exist.actual_in) {
       if (exist && exist.actual_out) bad('출퇴근 기록을 확인해 주세요.');
       action = 'check-in';
-      const late = L.calcLate(target.work_start, time);
-      if (exist) db.prepare('UPDATE attendance SET actual_in=?,late_minutes=? WHERE id=?')
-        .run(time, late, exist.id);
-      else db.prepare(`INSERT INTO attendance (user_id,work_date,scheduled_in,actual_in,late_minutes)
-        VALUES (?,?,?,?,?)`).run(target.id, date, target.work_start, time, late);
+      const late = schedule.workday ? L.calcLate(schedule.start, time, afterMidnight) : 0;
+      let attendanceId;
+      if (exist) {
+        db.prepare('UPDATE attendance SET actual_in=?,actual_in_at=?,late_minutes=? WHERE id=?')
+          .run(time, scannedAt, late, exist.id);
+        attendanceId = exist.id;
+      } else {
+        attendanceId = Number(db.prepare(`INSERT INTO attendance
+          (user_id,work_date,scheduled_in,actual_in,actual_in_at,late_minutes,note)
+          VALUES (?,?,?,?,?,?,?)`).run(target.id, date, schedule.workday ? schedule.start : '',
+          time, scannedAt, late, schedule.workday ? '' : '예정 근무일 아님 — 관리자 확인 필요').lastInsertRowid);
+      }
+      syncLateReview(attendanceId, late);
     } else {
       if (exist.actual_out) bad('오늘 출퇴근 기록이 이미 완료되었습니다.');
       action = 'check-out';
-      db.prepare('UPDATE attendance SET actual_out=? WHERE id=?').run(time, exist.id);
+      db.prepare('UPDATE attendance SET actual_out=?,actual_out_at=? WHERE id=?').run(time, scannedAt, exist.id);
+      syncQrOvertime(target, date, schedule, scannedAt);
     }
     db.prepare('INSERT INTO attendance_scans (user_id,action,scanned_at) VALUES (?,?,?)')
       .run(target.id, action, scannedAt);
@@ -373,16 +514,32 @@ function updateStaff(user, id, b) {
   if (b.role !== undefined && !['owner', 'director', 'manager', 'staff'].includes(String(b.role)))
     bad('올바른 권한을 선택하세요.');
 
-  const fields = ['name', 'role', 'position', 'hire_date', 'status', 'work_start', 'work_end', 'work_days', 'annual_total'];
-  const changes = [];
+  const fields = ['name', 'role', 'position', 'hire_date', 'status', 'work_start', 'work_end', 'work_days'];
+  const updates = [];
   for (const f of fields) {
     if (b[f] === undefined) continue;
-    const nv = f === 'annual_total' ? Number(b[f]) : String(b[f]);
-    if (String(target[f]) !== String(nv)) changes.push(`${f}: ${target[f]} → ${nv}`);
-    db.prepare(`UPDATE users SET ${f}=? WHERE id=?`).run(nv, id);
+    let nv = String(b[f]);
+    if (f === 'name') nv = validStaffName(nv);
+    if (f === 'position') nv = validPosition(nv);
+    if (f === 'hire_date') nv = validHireDate(nv);
+    if (f === 'status' && !['active', 'leave', 'resigned'].includes(nv)) bad('올바른 근무 상태를 선택하세요.');
+    if (f === 'work_start' || f === 'work_end') nv = validTime(nv, f === 'work_start' ? '출근시간' : '퇴근시간');
+    if (f === 'work_days') nv = validWorkDays(nv);
+    if (String(target[f]) !== nv) updates.push({ field: f, value: nv, before: target[f] });
   }
-  if (changes.length) L.audit(user, 'staff.update', 'user', id, `${target.name} / ` + changes.join(', '));
-  return { ok: true, changes };
+  if (!updates.length) return { ok: true, changes: [] };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const { field, value } of updates)
+      db.prepare(`UPDATE users SET ${field}=? WHERE id=?`).run(value, id);
+    const changes = updates.map(({ field, value, before }) => `${field}: ${before} → ${value}`);
+    L.audit(user, 'staff.update', 'user', id, `${target.name} / ` + changes.join(', '));
+    db.exec('COMMIT');
+    return { ok: true, changes };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 function changePassword(user, id, b) {
@@ -393,9 +550,20 @@ function changePassword(user, id, b) {
   if (!isOwner(user) && !self && !managerResettingStaff) denied();
   if (!b.password || String(b.password).length < 8) bad('비밀번호는 8자 이상이어야 합니다.');
   const { salt, hash } = hashPassword(String(b.password));
-  db.prepare('UPDATE users SET pw_salt=?, pw_hash=? WHERE id=?').run(salt, hash, id);
-  L.audit(user, 'staff.password', 'user', id, '비밀번호 변경');
-  return { ok: true };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('UPDATE users SET pw_salt=?, pw_hash=?,must_change_password=? WHERE id=?')
+      .run(salt, hash, self ? 0 : 1, id);
+    db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+    db.prepare('UPDATE scanner_sessions SET revoked_at=? WHERE created_by=? AND revoked_at IS NULL')
+      .run(new Date().toISOString(), id);
+    L.audit(user, 'staff.password', 'user', id, '비밀번호 변경 및 기존 로그인·스캔 기기 연결 해제');
+    db.exec('COMMIT');
+    return { ok: true };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 /* ----------------------------------- 연차 ---------------------------------- */
@@ -421,18 +589,22 @@ function createLeave(user, b) {
   const target = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
   if (!target) bad('직원 정보가 없습니다.');
   const type = b.type || 'annual';
-  const start = b.start_date;
-  const end = type === 'annual' ? (b.end_date || b.start_date) : b.start_date;
-  if (!start) bad('날짜를 입력하세요.');
+  if (!['annual', 'half_am', 'half_pm', 'hourly'].includes(type)) bad('올바른 연차 구분을 선택하세요.');
+  const start = validDate(b.start_date);
+  const end = validDate(type === 'annual' ? (b.end_date || b.start_date) : b.start_date);
   if (end < start) bad('종료일이 시작일보다 빠릅니다.');
   if (String(start).slice(0, 4) !== String(end).slice(0, 4))
     bad('연도를 넘는 연차는 연도별로 나누어 신청하세요.');
+  requireHolidayReview(start);
   const hours = type === 'hourly' ? Number(b.hours || 0) : 0;
-  if (type === 'hourly' && hours <= 0) bad('시간차는 사용 시간을 입력하세요.');
+  if (type === 'hourly' && (!Number.isFinite(hours) || hours <= 0 || hours > 24))
+    bad('시간차 사용 시간은 0~24시간 사이로 입력하세요.');
 
-  const days = L.calcLeaveDays({ type, start_date: start, end_date: end, hours }, target.work_days);
+  const days = L.calcLeaveDays({ type, start_date: start, end_date: end, hours }, target);
+  if (!L.weeklyScheduleConfigured(uid)) bad('직원별 요일 근무표를 먼저 등록해야 연차를 신청할 수 있습니다.');
   if (days <= 0) bad('근무요일이 아닙니다. 기간을 확인하세요.');
   const sum = L.leaveSummary(uid, String(start).slice(0, 4));
+  if (!sum.confirmed) bad(`${String(start).slice(0, 4)}년 지급 연차를 관리자가 먼저 확인해야 합니다.`);
   if (days > sum.remain) bad(`잔여 연차(${sum.remain}일)를 초과합니다. 신청 ${days}일`);
 
   const r = db.prepare(`INSERT INTO leave_requests
@@ -443,8 +615,9 @@ function createLeave(user, b) {
 }
 
 function decide(kind, user, id, b) {
+  if (kind === 'overtime') return decideOvertime(user, id, b);
   if (!canApprove(user)) denied();
-  const table = kind === 'leave' ? 'leave_requests' : 'overtime_requests';
+  const table = 'leave_requests';
   db.exec('BEGIN IMMEDIATE');
   try {
     const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id);
@@ -452,8 +625,15 @@ function decide(kind, user, id, b) {
     if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
     const status = b.status === 'approved' ? 'approved' : 'rejected';
     if (kind === 'leave' && status === 'approved') {
-      const remain = L.leaveSummary(row.user_id, row.start_date.slice(0, 4)).remain;
-      if (row.days > remain) bad(`잔여 연차(${remain}일)를 초과합니다. 신청 ${row.days}일`);
+      requireHolidayReview(row.start_date);
+      const target = db.prepare('SELECT * FROM users WHERE id=?').get(row.user_id);
+      const currentDays = L.calcLeaveDays(row, target);
+      if (currentDays !== row.days)
+        bad('신청 후 근무일정이 변경되었습니다. 신청을 취소하고 다시 등록해 주세요.');
+      const summary = L.leaveSummary(row.user_id, row.start_date.slice(0, 4));
+      if (!summary.confirmed) bad('해당 연도 지급 연차를 관리자가 먼저 확인해야 합니다.');
+      if (row.days > summary.remain)
+        bad(`잔여 연차(${summary.remain}일)를 초과합니다. 신청 ${row.days}일`);
     }
     db.prepare(`UPDATE ${table} SET status=?, decided_by=?, decided_at=datetime('now','localtime'), decide_note=?
                 WHERE id=?`).run(status, user.id, b.note || '', id);
@@ -464,6 +644,45 @@ function decide(kind, user, id, b) {
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
+  }
+}
+
+function decideOvertime(user, id, body) {
+  if (!['manager', 'owner'].includes(user.role)) denied();
+  if (!['approved', 'rejected'].includes(body.status)) bad('승인 또는 반려를 선택하세요.');
+  const note = String(body.note || '').trim();
+  if (note.length > 200 || /[\x00-\x1f\x7f]/.test(note)) bad('처리 메모는 200자 이내로 입력하세요.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db.prepare('SELECT * FROM overtime_requests WHERE id=?').get(id);
+    if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
+    if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
+    if (row.approval_path === 'none') bad('이 기록은 확인이 필요하지 않습니다.');
+    if (user.role === 'manager') {
+      if (row.approval_path !== 'two_stage') denied();
+      if (row.manager_confirmed_by) bad('실장 확인이 끝난 신청입니다.');
+      if (body.status === 'approved')
+        db.prepare(`UPDATE overtime_requests SET manager_confirmed_by=?,
+          manager_confirmed_at=datetime('now','localtime'),decide_note=? WHERE id=?`)
+          .run(user.id, note, id);
+      else db.prepare(`UPDATE overtime_requests SET status='rejected',decided_by=?,
+        decided_at=datetime('now','localtime'),decide_note=? WHERE id=?`).run(user.id, note, id);
+      L.audit(user, body.status === 'approved' ? 'overtime.manager-confirm' : 'overtime.manager-reject',
+        'overtime', id, note);
+    } else {
+      if (row.approval_path === 'two_stage' && !row.manager_confirmed_by)
+        bad('실장 확인 후 대표원장이 최종 처리할 수 있습니다.');
+      db.prepare(`UPDATE overtime_requests SET status=?,final_confirmed_by=?,
+        final_confirmed_at=datetime('now','localtime'),decided_by=?,
+        decided_at=datetime('now','localtime'),decide_note=? WHERE id=?`)
+        .run(body.status, user.id, user.id, note, id);
+      L.audit(user, `overtime.final-${body.status}`, 'overtime', id, note);
+    }
+    db.exec('COMMIT');
+    return { ok: true, status: body.status === 'approved' && user.role === 'manager' ? 'manager_confirmed' : body.status };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
 }
 
@@ -494,18 +713,364 @@ function listOvertime(user, q) {
 
 function createOvertime(user, b) {
   const uid = b.user_id && isManagerUp(user) ? Number(b.user_id) : user.id;
-  if (!b.work_date || !b.start_time || !b.end_time) bad('날짜와 시작·종료 시간을 입력하세요.');
-  const minutes = L.diffMinutes(b.start_time, b.end_time);
+  const target = db.prepare('SELECT name,role FROM users WHERE id=?').get(uid);
+  if (!target) bad('직원 정보가 없습니다.');
+  const date = validDate(b.work_date);
+  const startTime = validTime(b.start_time, '시작시간');
+  const endTime = validTime(b.end_time, '종료시간');
+  const minutes = L.diffMinutes(startTime, endTime);
   if (minutes <= 0) bad('종료 시간이 시작 시간보다 빠릅니다.');
-  const r = db.prepare(`INSERT INTO overtime_requests
-    (user_id,work_date,start_time,end_time,minutes,reason) VALUES (?,?,?,?,?,?)`)
-    .run(uid, b.work_date, b.start_time, b.end_time, minutes, b.reason || '');
-  const who = db.prepare('SELECT name FROM users WHERE id=?').get(uid).name;
-  L.audit(user, 'overtime.create', 'overtime', r.lastInsertRowid, `${who} ${b.work_date} ${minutes}분`);
-  return { id: Number(r.lastInsertRowid), minutes };
+  const reason = String(b.reason || '').trim();
+  if (reason.length > 300 || /[\x00-\x1f\x7f]/.test(reason)) bad('사유는 300자 이내로 입력하세요.');
+  const approvalPath = approvalPathForRole(target.role);
+  const status = approvalPath === 'none' ? 'recorded' : 'pending';
+  const existing = db.prepare(`SELECT id,status FROM overtime_requests
+    WHERE user_id=? AND work_date=? ORDER BY id DESC LIMIT 1`).get(uid, date);
+  if (existing && existing.status !== 'pending' &&
+      !(isManagerUp(user) && b.confirm_reset === true))
+    bad('확정된 초과근무 기록입니다. 승인 초기화에 동의한 관리자만 수정할 수 있습니다.');
+  let id;
+  if (existing) {
+    db.prepare(`UPDATE overtime_requests SET start_time=?,end_time=?,minutes=?,reason=?,
+      status=?,source='manual',approval_path=?,manager_confirmed_by=NULL,
+      manager_confirmed_at=NULL,final_confirmed_by=NULL,final_confirmed_at=NULL,
+      decided_by=NULL,decided_at=NULL,decide_note='' WHERE id=?`)
+      .run(startTime, endTime, minutes, reason, status, approvalPath, existing.id);
+    id = existing.id;
+  } else {
+    id = Number(db.prepare(`INSERT INTO overtime_requests
+      (user_id,work_date,start_time,end_time,minutes,reason,status,source,approval_path)
+      VALUES (?,?,?,?,?,?,?,'manual',?)`)
+      .run(uid, date, startTime, endTime, minutes, reason, status, approvalPath).lastInsertRowid);
+  }
+  L.audit(user, existing ? 'overtime.correct' : 'overtime.create', 'overtime', id,
+    `${target.name} ${date} ${minutes}분`);
+  return { id, minutes, status };
 }
 
 /* ------------------------------ 지각 · 출퇴근 ------------------------------ */
+
+function listSchedule(user, q) {
+  const month = String(q.month || L.thisMonth());
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) bad('조회 월이 올바르지 않습니다.');
+  const holidays = db.prepare(`SELECT h.work_date,h.name,h.closed,h.note,h.source,h.source_url,h.fetched_at,
+    u.name AS editor,h.updated_at
+    FROM clinic_holidays h LEFT JOIN users u ON u.id=h.updated_by
+    WHERE substr(h.work_date,1,7)=? ORDER BY h.work_date`).all(month);
+  const overrides = canViewAll(user)
+    ? db.prepare(`SELECT o.*,u.name,e.name AS editor FROM work_overrides o
+      JOIN users u ON u.id=o.user_id LEFT JOIN users e ON e.id=o.updated_by
+      WHERE substr(o.work_date,1,7)=? ORDER BY o.work_date,u.name`).all(month)
+    : db.prepare(`SELECT o.*,u.name,e.name AS editor FROM work_overrides o
+      JOIN users u ON u.id=o.user_id LEFT JOIN users e ON e.id=o.updated_by
+      WHERE substr(o.work_date,1,7)=? AND o.user_id=? ORDER BY o.work_date`).all(month, user.id);
+  return { month, holidays, overrides, holiday_year: getHolidayYear(user, month.slice(0, 4)) };
+}
+
+function getHolidayYear(_user, yearInput) {
+  const year = validLeaveYear(yearInput);
+  return db.prepare(`SELECT year,source_url,fetched_at,import_count,provisional,reviewed_by,reviewed_at
+    FROM holiday_years WHERE year=?`).get(year) ||
+    { year, source_url: null, fetched_at: null, import_count: 0,
+      provisional: false, reviewed_by: null, reviewed_at: null };
+}
+
+function requireHolidayReview(date) {
+  const year = date.slice(0, 4);
+  if (!getHolidayYear(null, year).reviewed_at)
+    bad(`${year}년 공휴일을 대표원장 또는 실장이 먼저 확인해야 합니다.`);
+}
+
+function parseKasiHolidays(html, year) {
+  if (!html.includes(`${year}년 달력자료`)) bad('공휴일 자료 연도가 일치하지 않습니다.');
+  const head = /<h2[^>]*>\s*국경일과 공휴일\s*<\/h2>/i.exec(html);
+  if (!head) bad('공휴일 표를 찾을 수 없습니다.');
+  const table = /<table\b[^>]*>[\s\S]*?<\/table>/i.exec(html.slice(head.index + head[0].length))?.[0];
+  if (!table) bad('공휴일 표 형식이 바뀌었습니다.');
+  const items = new Map();
+  for (const row of table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cells = [...row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)]
+      .map((match) => match[1].replace(/<br\s*\/?\s*>/gi, ' ').replace(/<[^>]*>/g, ' ')
+        .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim());
+    if (cells.length !== 4) continue;
+    for (let i = 0; i < 4; i += 2) {
+      const name = cells[i].replace(/\*/g, '').trim();
+      if (!name) continue;
+      const matches = [...cells[i + 1].matchAll(/(\d{1,2})월\s*(\d{1,2})일/g)];
+      if (matches.length < 1 || matches.length > 2) bad('공휴일 날짜 형식이 바뀌었습니다.');
+      const toDate = (m) => validDate(`${year}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`);
+      const dates = matches.length === 2 ? L.eachDate(toDate(matches[0]), toDate(matches[1]))
+        : [toDate(matches[0])];
+      if (dates.length > 7) bad('공휴일 기간이 예상 범위를 벗어났습니다.');
+      for (const date of dates) items.set(date, items.has(date) ? `${items.get(date)}, ${name}` : name);
+    }
+  }
+  if (items.size < 10 || items.size > 40) bad('공휴일 수가 예상 범위를 벗어났습니다.');
+  return { items: [...items].map(([work_date, name]) => ({ work_date, name })),
+    provisional: html.includes('공식 발표 자료가 아닙니다') };
+}
+
+async function importHolidayYear(user, yearInput) {
+  if (!isManagerUp(user)) denied();
+  const year = validLeaveYear(yearInput);
+  const prior = getHolidayYear(user, year);
+  if (prior.reviewed_by) bad('이미 확인한 연도입니다. 확인된 공휴일은 개별 수정해 주세요.');
+  const sourceUrl = `https://astro.kasi.re.kr/kor/life/post/calendarData?search_year=${year}`;
+  let response;
+  try { response = await fetch(sourceUrl, { signal: AbortSignal.timeout(10000) }); }
+  catch { throw new HttpError(502, '한국천문연구원 공휴일 자료를 가져오지 못했습니다.'); }
+  if (!response.ok) throw new HttpError(502, '한국천문연구원 공휴일 자료를 가져오지 못했습니다.');
+  const html = await response.text();
+  if (html.length > 3_000_000) bad('공휴일 자료가 예상보다 큽니다.');
+  const parsed = parseKasiHolidays(html, year);
+  const fetchedAt = new Date().toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare("DELETE FROM clinic_holidays WHERE substr(work_date,1,4)=? AND source='kasi'").run(year);
+    const insert = db.prepare(`INSERT OR IGNORE INTO clinic_holidays
+      (work_date,name,closed,note,source,source_url,fetched_at,updated_by)
+      VALUES (?,?,1,'','kasi',?,?,?)`);
+    for (const row of parsed.items) insert.run(row.work_date, row.name, sourceUrl, fetchedAt, user.id);
+    db.prepare(`INSERT INTO holiday_years
+      (year,source_url,fetched_at,import_count,provisional,reviewed_by,reviewed_at)
+      VALUES (?,?,?,?,?,NULL,NULL) ON CONFLICT(year) DO UPDATE SET
+      source_url=excluded.source_url,fetched_at=excluded.fetched_at,
+      import_count=excluded.import_count,provisional=excluded.provisional,
+      reviewed_at=NULL`).run(year, sourceUrl, fetchedAt, parsed.items.length, parsed.provisional ? 1 : 0);
+    L.audit(user, 'holiday.import', 'holiday_year', year, `${parsed.items.length}일 가져옴`);
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  return { year, imported: parsed.items.length, provisional: parsed.provisional,
+    reviewed: false, source_url: sourceUrl };
+}
+
+function confirmHolidayYear(user, yearInput) {
+  if (!isManagerUp(user)) denied();
+  const year = validLeaveYear(yearInput);
+  const count = db.prepare('SELECT COUNT(*) AS n FROM clinic_holidays WHERE substr(work_date,1,4)=?').get(year).n;
+  if (!count) bad('확인할 공휴일이 없습니다. 먼저 가져오거나 직접 등록하세요.');
+  db.prepare(`INSERT INTO holiday_years (year,reviewed_by,reviewed_at)
+    VALUES (?,?,?) ON CONFLICT(year) DO UPDATE SET
+    reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at`)
+    .run(year, user.id, new Date().toISOString());
+  L.audit(user, 'holiday.confirm', 'holiday_year', year, `${count}일 확인`);
+  return { year, reviewed: true, provisional: Boolean(getHolidayYear(user, year).provisional) };
+}
+
+function clinicHours() {
+  return db.prepare(`SELECT weekday,is_open,open_time,close_time,lunch_start,lunch_end
+    FROM clinic_weekly_hours ORDER BY weekday`).all();
+}
+
+function getWeeklySchedule(user, id) {
+  const target = db.prepare('SELECT id FROM users WHERE id=?').get(id);
+  if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
+  if (!canViewAll(user) && user.id !== id) denied();
+  const saved = db.prepare(`SELECT weekday,is_workday,work_start,work_end
+    FROM staff_weekly_schedules WHERE user_id=? ORDER BY weekday`).all(id);
+  return { configured: saved.length === 7,
+    rows: Array.from({ length: 7 }, (_, index) => saved.find((r) => r.weekday === index + 1) ||
+      { weekday: index + 1, is_workday: 0, work_start: null, work_end: null }) };
+}
+
+function setWeeklySchedule(user, id, body) {
+  if (!isManagerUp(user)) denied();
+  const target = db.prepare('SELECT id,name,role FROM users WHERE id=?').get(id);
+  if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
+  if (!isOwner(user) && target.role !== 'staff') denied();
+  if (!Array.isArray(body.rows) || body.rows.length !== 7) bad('월요일부터 일요일까지 7일 근무표를 입력하세요.');
+  const rows = body.rows.map((row) => {
+    const weekday = Number(row.weekday);
+    if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7) bad('요일은 1~7로 입력하세요.');
+    if (![true, false, 0, 1, '0', '1'].includes(row.is_workday)) bad('근무 여부를 선택하세요.');
+    const workday = row.is_workday === true || row.is_workday === 1 || row.is_workday === '1';
+    const start = workday ? validTime(row.work_start, '출근시간') : null;
+    const end = workday ? validTime(row.work_end, '퇴근시간') : null;
+    if (workday && start === end) bad('출근·퇴근 시간이 같을 수 없습니다.');
+    return { weekday, workday, start, end };
+  });
+  if (new Set(rows.map((r) => r.weekday)).size !== 7) bad('요일을 중복 없이 입력하세요.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('DELETE FROM staff_weekly_schedules WHERE user_id=?').run(id);
+    const insert = db.prepare(`INSERT INTO staff_weekly_schedules
+      (user_id,weekday,is_workday,work_start,work_end,updated_by) VALUES (?,?,?,?,?,?)`);
+    for (const row of rows) insert.run(id, row.weekday, row.workday ? 1 : 0, row.start, row.end, user.id);
+    L.audit(user, 'schedule.weekly', 'user', id,
+      `${target.name} ${rows.filter((r) => r.workday).map((r) => `${r.weekday}:${r.start}~${r.end}`).join(',') || '전체 휴무'}`);
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  return getWeeklySchedule(user, id);
+}
+
+function saveHoliday(user, body) {
+  if (!isManagerUp(user)) denied();
+  const date = validDate(body.work_date);
+  const name = String(body.name || '').trim();
+  if (!name || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) bad('휴무일 이름은 1~80자로 입력하세요.');
+  const note = String(body.note || '').trim();
+  if (note.length > 200 || /[\x00-\x1f\x7f]/.test(note)) bad('메모는 200자 이내로 입력하세요.');
+  db.prepare(`INSERT INTO clinic_holidays (work_date,name,closed,note,updated_by)
+    VALUES (?,?,1,?,?) ON CONFLICT(work_date) DO UPDATE SET name=excluded.name,
+    closed=1,note=excluded.note,source='manual',source_url=NULL,fetched_at=NULL,
+    updated_by=excluded.updated_by,
+    updated_at=datetime('now','localtime')`).run(date, name, note, user.id);
+  db.prepare('UPDATE holiday_years SET reviewed_at=NULL WHERE year=?').run(date.slice(0, 4));
+  L.audit(user, 'holiday.save', 'clinic_holiday', date, name);
+  return { ok: true };
+}
+
+function deleteHoliday(user, dateInput) {
+  if (!isManagerUp(user)) denied();
+  const date = validDate(dateInput);
+  const result = db.prepare('DELETE FROM clinic_holidays WHERE work_date=?').run(date);
+  if (!result.changes) throw new HttpError(404, '휴무일을 찾을 수 없습니다.');
+  db.prepare('UPDATE holiday_years SET reviewed_at=NULL WHERE year=?').run(date.slice(0, 4));
+  L.audit(user, 'holiday.delete', 'clinic_holiday', date, '');
+  return { ok: true };
+}
+
+function saveScheduleOverride(user, body) {
+  if (!isManagerUp(user)) denied();
+  const userId = Number(body.user_id);
+  const target = db.prepare('SELECT id,name,role FROM users WHERE id=?').get(userId);
+  if (!target) bad('직원을 선택하세요.');
+  if (!isOwner(user) && target.role !== 'staff') denied();
+  const date = validDate(body.work_date);
+  const isWorkday = body.is_workday === true || body.is_workday === 1 || body.is_workday === '1';
+  if (![true, false, 0, 1, '0', '1'].includes(body.is_workday)) bad('근무 여부를 선택하세요.');
+  const start = isWorkday ? validTime(body.work_start, '출근시간') : null;
+  const end = isWorkday ? validTime(body.work_end, '퇴근시간') : null;
+  if (isWorkday && start === end) bad('출근·퇴근 시간이 같을 수 없습니다.');
+  const note = String(body.note || '').trim();
+  if (note.length > 200 || /[\x00-\x1f\x7f]/.test(note)) bad('메모는 200자 이내로 입력하세요.');
+  db.prepare(`INSERT INTO work_overrides
+    (user_id,work_date,is_workday,work_start,work_end,note,updated_by)
+    VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id,work_date) DO UPDATE SET
+      is_workday=excluded.is_workday,work_start=excluded.work_start,work_end=excluded.work_end,
+      note=excluded.note,updated_by=excluded.updated_by,updated_at=datetime('now','localtime')`)
+    .run(userId, date, isWorkday ? 1 : 0, start, end, note, user.id);
+  L.audit(user, 'schedule.save', 'user', userId,
+    `${target.name} ${date} ${isWorkday ? `${start}~${end}` : '휴무'} ${note}`);
+  return { ok: true };
+}
+
+function deleteScheduleOverride(user, id) {
+  if (!isManagerUp(user)) denied();
+  const row = db.prepare(`SELECT o.*,u.role,u.name FROM work_overrides o
+    JOIN users u ON u.id=o.user_id WHERE o.id=?`).get(id);
+  if (!row) throw new HttpError(404, '근무 예외를 찾을 수 없습니다.');
+  if (!isOwner(user) && row.role !== 'staff') denied();
+  db.prepare('DELETE FROM work_overrides WHERE id=?').run(id);
+  L.audit(user, 'schedule.delete', 'user', row.user_id, `${row.name} ${row.work_date}`);
+  return { ok: true };
+}
+
+function syncLateReview(attendanceId, lateMinutes) {
+  if (lateMinutes > 0) {
+    const target = db.prepare(`SELECT u.role FROM attendance a JOIN users u ON u.id=a.user_id
+      WHERE a.id=?`).get(attendanceId);
+    const approvalPath = approvalPathForRole(target.role);
+    const status = approvalPath === 'none' ? 'recorded' : 'pending';
+    db.prepare(`INSERT INTO late_reviews (attendance_id,status,approval_path) VALUES (?,?,?)
+      ON CONFLICT(attendance_id) DO UPDATE SET status=excluded.status,
+      approval_path=excluded.approval_path,
+      manager_confirmed_by=NULL,manager_confirmed_at=NULL,
+      final_confirmed_by=NULL,final_confirmed_at=NULL,note=''`)
+      .run(attendanceId, status, approvalPath);
+  } else db.prepare('DELETE FROM late_reviews WHERE attendance_id=?').run(attendanceId);
+}
+
+function approvalPathForRole(role) {
+  return role === 'owner' ? 'none' : role === 'manager' ? 'owner_only' : 'two_stage';
+}
+
+function syncQrOvertime(target, date, schedule, actualOutAt) {
+  if (!schedule.workday) return;
+  const scheduledEndDate = schedule.overnight ? L.shiftDate(date, 1) : date;
+  const scheduledEnd = Date.parse(`${scheduledEndDate}T${schedule.end}:00+09:00`);
+  const minutes = Math.max(0, Math.floor((Date.parse(actualOutAt) - scheduledEnd) / 60000));
+  const existing = db.prepare(`SELECT id,source,minutes FROM overtime_requests
+    WHERE user_id=? AND work_date=? ORDER BY id DESC LIMIT 1`).get(target.id, date);
+  if (existing && existing.source === 'manual') return;
+  if (minutes <= 0) {
+    if (existing && existing.source === 'qr')
+      db.prepare('DELETE FROM overtime_requests WHERE id=?').run(existing.id);
+    return;
+  }
+  if (existing && existing.minutes === minutes) return;
+  const approvalPath = approvalPathForRole(target.role);
+  const status = approvalPath === 'none' ? 'recorded' : 'pending';
+  const endTime = localStamp(new Date(actualOutAt)).time;
+  if (existing) {
+    db.prepare(`UPDATE overtime_requests SET start_time=?,end_time=?,minutes=?,
+      reason='QR 퇴근 자동 집계',status=?,approval_path=?,
+      manager_confirmed_by=NULL,manager_confirmed_at=NULL,
+      final_confirmed_by=NULL,final_confirmed_at=NULL,
+      decided_by=NULL,decided_at=NULL,decide_note='' WHERE id=?`)
+      .run(schedule.end, endTime, minutes, status, approvalPath, existing.id);
+  } else {
+    db.prepare(`INSERT INTO overtime_requests
+      (user_id,work_date,start_time,end_time,minutes,reason,status,source,approval_path)
+      VALUES (?,?,?,?,?,'QR 퇴근 자동 집계',?,'qr',?)`)
+      .run(target.id, date, schedule.end, endTime, minutes, status, approvalPath);
+  }
+  L.audit(null, 'overtime.qr', 'user', target.id, `${target.name} ${date} ${minutes}분`);
+}
+
+function listLateReviews(user, q) {
+  const month = String(q.month || L.thisMonth());
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) bad('조회 월이 올바르지 않습니다.');
+  const own = canViewAll(user) ? '' : ' AND a.user_id=?';
+  const params = canViewAll(user) ? [month] : [month, user.id];
+  return db.prepare(`SELECT r.*,a.user_id,a.work_date,a.scheduled_in,a.actual_in,
+    a.late_minutes,a.late_reason,a.excused,a.note AS attendance_note,
+    u.name,m.name AS manager_name,f.name AS final_name
+    FROM late_reviews r JOIN attendance a ON a.id=r.attendance_id
+    JOIN users u ON u.id=a.user_id
+    LEFT JOIN users m ON m.id=r.manager_confirmed_by
+    LEFT JOIN users f ON f.id=r.final_confirmed_by
+    WHERE substr(a.work_date,1,7)=?${own}
+    ORDER BY a.work_date DESC,u.name`).all(...params);
+}
+
+function decideLateReview(user, attendanceId, body) {
+  if (!['manager', 'owner'].includes(user.role)) denied();
+  if (!['approved', 'rejected'].includes(body.status)) bad('확정 또는 반려를 선택하세요.');
+  if (user.role === 'manager' && body.status !== 'approved')
+    bad('실장은 지각 기록을 먼저 확인합니다. 예외 처리는 대표원장이 최종 결정합니다.');
+  const note = String(body.note || '').trim();
+  if (note.length > 200 || /[\x00-\x1f\x7f]/.test(note)) bad('처리 메모는 200자 이내로 입력하세요.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db.prepare('SELECT * FROM late_reviews WHERE attendance_id=?').get(attendanceId);
+    if (!row) throw new HttpError(404, '지각 기록을 찾을 수 없습니다.');
+    if (row.status !== 'pending') bad('이미 처리된 지각 기록입니다.');
+    if (row.approval_path === 'none') bad('이 기록은 확인이 필요하지 않습니다.');
+    if (user.role === 'manager') {
+      if (row.approval_path !== 'two_stage') denied();
+      if (row.manager_confirmed_by) bad('실장 확인이 끝난 기록입니다.');
+      db.prepare(`UPDATE late_reviews SET manager_confirmed_by=?,
+        manager_confirmed_at=datetime('now','localtime'),note=? WHERE attendance_id=?`)
+        .run(user.id, note, attendanceId);
+      L.audit(user, 'late.manager-confirm', 'attendance', attendanceId, note);
+    } else {
+      if (row.approval_path === 'two_stage' && !row.manager_confirmed_by)
+        bad('실장 확인 후 대표원장이 최종 처리할 수 있습니다.');
+      db.prepare(`UPDATE late_reviews SET status=?,final_confirmed_by=?,
+        final_confirmed_at=datetime('now','localtime'),note=? WHERE attendance_id=?`)
+        .run(body.status, user.id, note, attendanceId);
+      db.prepare('UPDATE attendance SET excused=? WHERE id=?')
+        .run(body.status === 'rejected' ? 1 : 0, attendanceId);
+      L.audit(user, `late.final-${body.status}`, 'attendance', attendanceId, note);
+    }
+    db.exec('COMMIT');
+    return { ok: true, status: body.status === 'approved' && user.role === 'manager' ? 'manager_confirmed' : body.status };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
 
 function listAttendance(user, q) {
   const month = q.month || L.thisMonth();
@@ -520,24 +1085,36 @@ function listAttendance(user, q) {
 
 function checkIn(user) {
   if (!isManagerUp(user)) denied();
-  const { date, time } = localStamp();
+  const now = new Date();
+  const { date, time, schedule, afterMidnight } = attendanceContext(user, now);
   const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, date);
   if (exist && exist.actual_in) bad('이미 출근 기록이 있습니다.');
-  const late = L.calcLate(user.work_start, time);
-  if (exist) db.prepare('UPDATE attendance SET actual_in=?, late_minutes=? WHERE id=?').run(time, late, exist.id);
-  else db.prepare(`INSERT INTO attendance (user_id,work_date,scheduled_in,actual_in,late_minutes)
-                   VALUES (?,?,?,?,?)`).run(user.id, date, user.work_start, time, late);
+  const late = schedule.workday ? L.calcLate(schedule.start, time, afterMidnight) : 0;
+  let attendanceId;
+  if (exist) {
+    db.prepare('UPDATE attendance SET actual_in=?,actual_in_at=?,late_minutes=? WHERE id=?')
+      .run(time, now.toISOString(), late, exist.id);
+    attendanceId = exist.id;
+  } else {
+    attendanceId = Number(db.prepare(`INSERT INTO attendance
+      (user_id,work_date,scheduled_in,actual_in,actual_in_at,late_minutes,note)
+      VALUES (?,?,?,?,?,?,?)`).run(user.id, date, schedule.workday ? schedule.start : '',
+      time, now.toISOString(), late, schedule.workday ? '' : '예정 근무일 아님 — 관리자 확인 필요').lastInsertRowid);
+  }
+  syncLateReview(attendanceId, late);
   L.audit(user, 'attendance.checkin', 'attendance', date, `${time}${late > 0 ? ` (지각 ${late}분)` : ''}`);
   return { ok: true, time, late_minutes: late };
 }
 
 function checkOut(user) {
   if (!isManagerUp(user)) denied();
-  const { date, time } = localStamp();
+  const now = new Date();
+  const { date, time } = attendanceContext(user, now);
   const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, date);
   if (!exist || !exist.actual_in) bad('출근 기록이 먼저 필요합니다.');
   if (exist.actual_out) bad('이미 퇴근 기록이 있습니다.');
-  db.prepare('UPDATE attendance SET actual_out=? WHERE id=?').run(time, exist.id);
+  db.prepare('UPDATE attendance SET actual_out=?,actual_out_at=? WHERE id=?')
+    .run(time, now.toISOString(), exist.id);
   L.audit(user, 'attendance.checkout', 'attendance', date, time);
   return { ok: true, time };
 }
@@ -546,24 +1123,41 @@ function upsertAttendance(user, b) {
   if (!isManagerUp(user)) denied();
   const uid = Number(b.user_id);
   const target = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
-  if (!target || !b.work_date) bad('직원과 날짜를 확인하세요.');
-  const scheduled = b.scheduled_in || target.work_start;
-  const late = b.actual_in ? L.calcLate(scheduled, b.actual_in) : 0;
-  const prev = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(uid, b.work_date);
+  if (!target) bad('직원을 확인하세요.');
+  const date = validDate(b.work_date);
+  const schedule = L.effectiveSchedule(target, date);
+  const scheduled = b.scheduled_in
+    ? validTime(b.scheduled_in, '예정 출근시간') : schedule.workday ? schedule.start : '';
+  const actualIn = b.actual_in ? validTime(b.actual_in, '실제 출근시간') : null;
+  const actualOut = b.actual_out ? validTime(b.actual_out, '실제 퇴근시간') : null;
+  if (actualOut && !actualIn) bad('퇴근 시간보다 출근 시간이 먼저 필요합니다.');
+  const late = schedule.workday && actualIn ? L.calcLate(scheduled, actualIn,
+    schedule.overnight && L.toMinutes(actualIn) < L.toMinutes(scheduled)) : 0;
+  const prev = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(uid, date);
+  const reviewChanged = !prev || prev.scheduled_in !== scheduled ||
+    prev.actual_in !== actualIn || prev.late_minutes !== late;
+  const excused = reviewChanged ? 0 : prev.excused;
 
   db.prepare(`INSERT INTO attendance
-      (user_id,work_date,scheduled_in,actual_in,actual_out,late_minutes,late_reason,excused,note,updated_by,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now','localtime'))
+      (user_id,work_date,scheduled_in,actual_in,actual_out,actual_in_at,actual_out_at,late_minutes,late_reason,excused,note,updated_by,updated_at)
+      VALUES (?,?,?,?,?,NULL,NULL,?,?,?,?,?,datetime('now','localtime'))
     ON CONFLICT(user_id,work_date) DO UPDATE SET
       scheduled_in=excluded.scheduled_in, actual_in=excluded.actual_in, actual_out=excluded.actual_out,
+      actual_in_at=CASE WHEN attendance.actual_in=excluded.actual_in THEN attendance.actual_in_at ELSE NULL END,
+      actual_out_at=CASE WHEN attendance.actual_out=excluded.actual_out THEN attendance.actual_out_at ELSE NULL END,
       late_minutes=excluded.late_minutes, late_reason=excluded.late_reason, excused=excluded.excused,
       note=excluded.note, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
-    .run(uid, b.work_date, scheduled, b.actual_in || null, b.actual_out || null, late,
-      b.late_reason || '', b.excused ? 1 : 0, b.note || '', user.id);
+    .run(uid, date, scheduled, actualIn, actualOut, late,
+      b.late_reason || '', excused, b.note || '', user.id);
+  if (reviewChanged) {
+    const attendanceId = db.prepare('SELECT id FROM attendance WHERE user_id=? AND work_date=?')
+      .get(uid, date).id;
+    syncLateReview(attendanceId, late);
+  }
 
   const before = prev ? `이전 ${prev.actual_in || '-'}~${prev.actual_out || '-'} 지각 ${prev.late_minutes}분` : '신규';
-  L.audit(user, 'attendance.edit', 'attendance', `${target.name}/${b.work_date}`,
-    `${before} → ${b.actual_in || '-'}~${b.actual_out || '-'} 지각 ${late}분${b.excused ? ' (예외처리)' : ''} ${b.late_reason || ''}`);
+  L.audit(user, 'attendance.edit', 'attendance', `${target.name}/${date}`,
+    `${before} → ${actualIn || '-'}~${actualOut || '-'} 지각 ${late}분${excused ? ' (예외처리 유지)' : ''} ${b.late_reason || ''}`);
   return { ok: true, late_minutes: late };
 }
 
@@ -641,14 +1235,33 @@ function putSettings(user, b) {
   const allowed = ['clinic_name', 'work_start', 'work_end', 'work_days', 'late_grace_minutes',
     'annual_default', 'annual_hours_per_day', 'approver_role'];
   const cur = L.allSettings();
-  const changed = [];
+  const updates = [];
   for (const k of allowed) {
     if (b[k] === undefined) continue;
-    if (String(cur[k]) !== String(b[k])) changed.push(`${k}: ${cur[k]} → ${b[k]}`);
-    L.setSetting(k, b[k]);
+    let value = String(b[k]);
+    if (k === 'clinic_name' && (!value.trim() || value.length > 80 || /[\x00-\x1f\x7f]/.test(value)))
+      bad('치과 이름은 1~80자로 입력하세요.');
+    if (k === 'work_start' || k === 'work_end') value = validTime(value, k === 'work_start' ? '출근시간' : '퇴근시간');
+    if (k === 'work_days') value = validWorkDays(value);
+    if (k === 'late_grace_minutes' && (!/^\d+$/.test(value) || Number(value) > 60)) bad('지각 유예는 0~60분입니다.');
+    if (k === 'annual_default') value = String(validEntitlementDays(value));
+    if (k === 'annual_hours_per_day' && (!Number.isFinite(Number(value)) || Number(value) < 1 || Number(value) > 24))
+      bad('1일 근무시간은 1~24시간입니다.');
+    if (k === 'approver_role' && !['owner', 'owner_manager'].includes(value)) bad('올바른 승인 권한을 선택하세요.');
+    if (String(cur[k]) !== value) updates.push({ key: k, value, before: cur[k] });
   }
-  if (changed.length) L.audit(user, 'settings.update', 'settings', '', changed.join(', '));
-  return { ok: true, changed };
+  if (!updates.length) return { ok: true, changed: [] };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const { key, value } of updates) L.setSetting(key, value);
+    const changed = updates.map(({ key, value, before }) => `${key}: ${before} → ${value}`);
+    L.audit(user, 'settings.update', 'settings', '', changed.join(', '));
+    db.exec('COMMIT');
+    return { ok: true, changed };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 function auditLog(user, q) {
@@ -659,11 +1272,14 @@ function auditLog(user, q) {
 
 module.exports = {
   HttpError, login, logout, userFromToken, publicUser, dashboard,
-  listStaff, createStaff, updateStaff, changePassword,
+  listStaff, createStaff, updateStaff, changePassword, getLeaveEntitlement, setLeaveEntitlement,
   registerSignup, listSignupRequests, approveSignup, rejectSignup,
   getBadge, rotateBadge, createScannerSession, scanAttendance, logoutScanner, revokeAllScannerSessions,
   listLeave, createLeave, listOvertime, createOvertime, decide, cancelRequest,
-  listAttendance, checkIn, checkOut, upsertAttendance,
+  listSchedule, saveHoliday, deleteHoliday, saveScheduleOverride, deleteScheduleOverride,
+  getHolidayYear, importHolidayYear, confirmHolidayYear, parseKasiHolidays,
+  clinicHours, getWeeklySchedule, setWeeklySchedule,
+  attendanceContext, listLateReviews, decideLateReview, listAttendance, checkIn, checkOut, upsertAttendance,
   listStats, saveStat, importStats, monthlyStats,
   getSettings, putSettings, auditLog, isManagerUp, isOwner, canViewAll, canApprove,
 };
