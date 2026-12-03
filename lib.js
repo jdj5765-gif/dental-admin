@@ -51,16 +51,18 @@ function eachDate(start, end) {
 
 /** 연차 사용일수 계산: 근무요일만 카운트, 반차 0.5일, 시간차는 시간/일근무시간 */
 function calcLeaveDays({ type, start_date, end_date, hours }, workDays) {
+  const days = new Set(String(workDays || get('work_days')).split(',').map((s) => Number(s.trim())));
+  const isWorkDay = (ds) => {
+    const wd = new Date(ds + 'T00:00:00Z').getUTCDay(); // 0=일
+    return days.has(wd === 0 ? 7 : wd);
+  };
+  if ((type === 'half_am' || type === 'half_pm' || type === 'hourly') && !isWorkDay(start_date)) return 0;
   if (type === 'half_am' || type === 'half_pm') return 0.5;
   if (type === 'hourly') {
     const per = Number(get('annual_hours_per_day') || 8);
     return Math.round((Number(hours || 0) / per) * 100) / 100;
   }
-  const days = new Set(String(workDays || get('work_days')).split(',').map((s) => Number(s.trim())));
-  return eachDate(start_date, end_date).filter((ds) => {
-    const wd = new Date(ds + 'T00:00:00').getDay(); // 0=일
-    return days.has(wd === 0 ? 7 : wd);
-  }).length;
+  return eachDate(start_date, end_date).filter(isWorkDay).length;
 }
 
 function leaveSummary(userId, year = today().slice(0, 4)) {

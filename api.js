@@ -405,7 +405,11 @@ function listLeave(user, q) {
   if (!canViewAll(user)) { w.push('r.user_id=?'); p.push(user.id); }
   else if (q.user_id) { w.push('r.user_id=?'); p.push(Number(q.user_id)); }
   if (q.status) { w.push('r.status=?'); p.push(q.status); }
-  if (q.month) { w.push('(substr(r.start_date,1,7)=? OR substr(r.end_date,1,7)=?)'); p.push(q.month, q.month); }
+  if (q.month) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(q.month)) bad('조회 월이 올바르지 않습니다.');
+    w.push('r.start_date < ? AND r.end_date >= ?');
+    p.push(`${L.shiftMonth(q.month, 1)}-01`, `${q.month}-01`);
+  }
   return db.prepare(`SELECT r.*, u.name, u.position, d.name AS decider
     FROM leave_requests r JOIN users u ON u.id=r.user_id
     LEFT JOIN users d ON d.id=r.decided_by

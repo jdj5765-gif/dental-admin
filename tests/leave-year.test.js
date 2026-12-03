@@ -32,6 +32,21 @@ test('leave balances are yearly and approval cannot overbook', (t) => {
   assert.throws(() => A.createLeave(staff, {
     type: 'annual', start_date: '2026-12-31', end_date: '2027-01-01',
   }), /연도별/);
+  for (const type of ['half_am', 'half_pm', 'hourly']) {
+    assert.throws(() => A.createLeave(staff, {
+      type, start_date: '2026-06-13', hours: 2,
+    }), /근무요일/);
+  }
+  const spanningUserId = A.createStaff(owner, {
+    username: 'spanning_staff', name: '기간 직원', hire_date: '2026-01-01',
+    annual_total: 40, password: 'staff-test-12345',
+  }).id;
+  const spanningStaff = db.prepare('SELECT * FROM users WHERE id=?').get(spanningUserId);
+  const spanning = A.createLeave(spanningStaff, {
+    type: 'annual', start_date: '2026-01-30', end_date: '2026-03-02',
+  });
+  assert.ok(A.listLeave(spanningStaff, { month: '2026-02' }).some((r) => r.id === spanning.id));
+  assert.equal(A.listLeave(spanningStaff, { month: '2026-04' }).length, 0);
 });
 
 test('attendance date and time use Asia/Seoul at UTC midnight boundary', () => {

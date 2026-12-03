@@ -67,6 +67,10 @@ async function route(req, res, url) {
 
   const user = A.userFromToken(token);
   if (!user) return send(res, 401, { error: '로그인이 필요합니다.' });
+  if (process.env.DENTAL_DEMO_VIEW_PASSWORD && user.username === 'demo_view' &&
+      ((method !== 'GET' && !(method === 'POST' && p === '/api/logout')) ||
+       /^\/api\/staff\/\d+\/badge$/.test(p)))
+    return send(res, 403, { error: '데모 조회 계정은 변경할 수 없습니다.' });
 
   const body = method === 'GET' ? {} : await readBody(req);
   const seg = p.split('/').filter(Boolean); // ['api', ...]

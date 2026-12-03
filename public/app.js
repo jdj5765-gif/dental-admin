@@ -33,6 +33,7 @@ const todayStr = koreaDate;
 const ROLE_NAME = { owner: '대표원장', director: '원장', manager: '실장', staff: '직원' };
 const canManageClinic = () => S.me && (S.me.role === 'owner' || S.me.role === 'manager');
 const canViewClinic = () => S.me && S.me.role !== 'staff';
+const isDemoViewer = () => S.me && S.me.username === 'demo_view';
 const STATUS_NAME = { pending: '대기', approved: '승인', rejected: '반려', canceled: '취소' };
 const LEAVE_TYPE = { annual: '연차', half_am: '오전 반차', half_pm: '오후 반차', hourly: '시간차' };
 const WORK_STATUS = { active: '재직', leave: '휴직', resigned: '퇴사' };
@@ -231,7 +232,7 @@ function renderShell() {
         <div id="view"></div>
       </main>
     </div>
-    <button class="fab" id="fabBtn" title="${canManage ? '출퇴근 기록' : '내 출퇴근 QR 보기'}">${ICON.clock}</button>`;
+    ${isDemoViewer() ? '' : `<button class="fab" id="fabBtn" title="${canManage ? '출퇴근 기록' : '내 출퇴근 QR 보기'}">${ICON.clock}</button>`}`;
 
   $$('[data-page]').forEach((n) => { n.onclick = () => { S.page = n.dataset.page; render(); }; });
   $$('[data-group]').forEach((n) => {
@@ -242,7 +243,7 @@ function renderShell() {
     };
   });
   $('#logoutBtn').onclick = async () => { try { await api('POST', '/api/logout'); } catch {} logoutLocal(); };
-  $('#fabBtn').onclick = openAttendanceAction;
+  if ($('#fabBtn')) $('#fabBtn').onclick = openAttendanceAction;
   renderNotice();
 }
 
@@ -389,7 +390,7 @@ const PAGES = {
             <div class="t">오늘 내 출퇴근</div>
             <div class="big">출근 <b>${a && a.actual_in ? a.actual_in : '–'}</b> <span style="color:#d9dce1">|</span> 퇴근 <b>${a && a.actual_out ? a.actual_out : '–'}</b></div>
             ${a && a.late_minutes > 0 && !a.excused ? `<div class="foot"><span class="hi">${a.late_minutes}분 지각</span>으로 기록되었습니다</div>` : '<div class="foot">QR 스캔 시 지각 여부가 자동 계산됩니다</div>'}
-            <button class="btn-y" id="ciBtn">${canManageClinic() ? '출퇴근 예외 기록' : '내 출퇴근 QR 보기'}</button>
+            ${isDemoViewer() ? '' : `<button class="btn-y" id="ciBtn">${canManageClinic() ? '출퇴근 예외 기록' : '내 출퇴근 QR 보기'}</button>`}
           </div>
         </div>
       </div>
@@ -439,7 +440,7 @@ const PAGES = {
 
     bindMonth();
     bindDecide();
-    $('#ciBtn').onclick = openAttendanceAction;
+    if ($('#ciBtn')) $('#ciBtn').onclick = openAttendanceAction;
   },
 
   /* ------------------------------ 직원 관리 ------------------------------ */
@@ -453,7 +454,7 @@ const PAGES = {
     ]);
     const active = rows.filter((u) => u.status === 'active');
     const canEdit = (u) => isOwner || (S.me.role === 'manager' && u.role === 'staff');
-    const canReset = (u) => isOwner || u.id === S.me.id || (S.me.role === 'manager' && u.role === 'staff');
+    const canReset = (u) => !isDemoViewer() && (isOwner || u.id === S.me.id || (S.me.role === 'manager' && u.role === 'staff'));
 
     view.innerHTML = `
       ${canViewClinic() ? `<div class="grid g4">
@@ -498,7 +499,7 @@ const PAGES = {
           <td>${weekdayLabel(u.work_days)}</td>
           <td class="num">${u.leave.remain} / ${u.leave.total}일</td>
           <td class="num">
-            ${u.status === 'active' && (canManage || u.id === S.me.id) ? `<button class="btn ghost sm" data-badge="${u.id}">출퇴근 QR</button>` : ''}
+            ${!isDemoViewer() && u.status === 'active' && (canManage || u.id === S.me.id) ? `<button class="btn ghost sm" data-badge="${u.id}">출퇴근 QR</button>` : ''}
             ${canEdit(u) ? `<button class="btn ghost sm" data-edit="${u.id}">수정</button>` : ''}
             ${canReset(u) ? `<button class="btn ghost sm" data-pw="${u.id}">비밀번호</button>` : ''}
             ${canEdit(u) && u.status === 'active' && u.id !== S.me.id ? `<button class="btn ghost sm" data-quit="${u.id}" data-name="${esc(u.name)}">퇴사</button>` : ''}
@@ -579,7 +580,7 @@ const PAGES = {
     ]);
     const my = staff.find((s) => s.id === S.me.id);
     view.innerHTML = `
-      ${monthToolbar('<button class="btn" id="newBtn">연차 신청</button>')}
+      ${monthToolbar(isDemoViewer() ? '' : '<button class="btn" id="newBtn">연차 신청</button>')}
       ${my ? `<div class="grid g4">
         ${tile(`${esc(my.name)} 발생 연차`, my.leave.total, '일')}
         ${tile('사용 연차', my.leave.used, '일')}
@@ -605,7 +606,7 @@ const PAGES = {
       </div>`;
     bindMonth();
     bindDecide();
-    $('#newBtn').onclick = () => {
+    if ($('#newBtn')) $('#newBtn').onclick = () => {
       const canPick = canManageClinic();
       modal('연차 신청', `
         ${canPick ? `<label class="field"><span>직원</span><select name="user_id">${staff.map((s) => `<option value="${s.id}" ${s.id === S.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
@@ -639,7 +640,7 @@ const PAGES = {
     approved.forEach((r) => { byUser[r.name] = (byUser[r.name] || 0) + r.minutes; });
 
     view.innerHTML = `
-      ${monthToolbar('<button class="btn" id="newBtn">초과근무 신청</button>')}
+      ${monthToolbar(isDemoViewer() ? '' : '<button class="btn" id="newBtn">초과근무 신청</button>')}
       <div class="grid g3">
         ${tile('승인 합계', `${Math.floor(approved.reduce((a, r) => a + r.minutes, 0) / 60)}`, `시간 ${approved.reduce((a, r) => a + r.minutes, 0) % 60}분`)}
         ${tile('승인 건수', approved.length, '건')}
@@ -667,7 +668,7 @@ const PAGES = {
       </div>`;
     bindMonth();
     bindDecide();
-    $('#newBtn').onclick = () => modal('초과근무 신청', `
+    if ($('#newBtn')) $('#newBtn').onclick = () => modal('초과근무 신청', `
       ${canManageClinic() ? `<label class="field"><span>직원</span><select name="user_id">${staff.map((s) => `<option value="${s.id}" ${s.id === S.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
       <label class="field"><span>날짜</span><input name="work_date" type="date" value="${todayStr()}" required /></label>
       <div class="row">
@@ -916,6 +917,7 @@ function weekdayLabel(days) {
 }
 
 function actionButtons(kind, r) {
+  if (isDemoViewer()) return '-';
   const out = [];
   if (r.status === 'pending' && S.canApprove) {
     out.push(`<button class="btn ok sm" data-dec="approved" data-kind="${kind}" data-id="${r.id}">승인</button>`);
