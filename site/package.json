@@ -1,0 +1,12 @@
+{
+  "name": "dental-admin-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync": "node sync.mjs",
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "html5-qrcode": "2.3.8"
+  }
+}
