@@ -1,0 +1,9 @@
+{
+  "name": "doctor-bae-hr-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node --check src/app.js"
+  }
+}
