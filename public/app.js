@@ -651,7 +651,7 @@ const PAGES = {
     const my = staff.find((s) => s.id === S.me.id);
     view.innerHTML = `
       ${monthToolbar(isDemoViewer() || S.me.role === 'director' ? '' : '<button class="btn" id="newBtn">연차 신청</button>')}
-      ${my ? `<div class="grid g4">
+      ${my && ['manager', 'staff'].includes(S.me.role) ? `<div class="grid g4">
         ${tile(`${S.month.slice(0, 4)}년 ${esc(my.name)} 지급 연차`, my.leave.confirmed ? my.leave.total : '미확인', my.leave.confirmed ? '일' : '')}
         ${tile('사용 연차', my.leave.used, '일')}
         ${tile('잔여 연차', my.leave.confirmed ? my.leave.remain : '-', my.leave.confirmed ? '일' : '', my.leave.confirmed ? '<div class="d up">사용 가능</div>' : '<div class="d down">관리자 확인 필요</div>')}
@@ -706,16 +706,16 @@ const PAGES = {
       api('GET', '/api/staff'),
       api('GET', '/api/overtime/summary'),
     ]);
-    const approved = rows.filter((r) => r.status === 'approved' || r.status === 'recorded');
+    const approved = rows.filter((r) => ['manager', 'staff'].includes(r.role) && (r.status === 'approved' || r.status === 'recorded'));
     const byUser = {};
     approved.forEach((r) => { byUser[r.name] = (byUser[r.name] || 0) + r.minutes; });
 
     view.innerHTML = `
       ${monthToolbar(isDemoViewer() || S.me.role === 'director' ? '' : '<button class="btn" id="newBtn">초과근무 신청</button>')}
-      <div class="card note">
+      ${['manager', 'staff'].includes(S.me.role) ? `<div class="card note">
         <b>내 누적 초과근무 ${hm(Number(summary.approved_minutes || 0))}</b><br />
         승인·기록된 초과근무 시간을 가산 없이 그대로 더한 값입니다. 조기퇴근에 사용할 시간은 운영 기준을 정한 뒤 별도로 계산합니다.
-      </div>
+      </div>` : ''}
       <div class="grid g3">
         ${tile('확정·기록 합계', `${Math.floor(approved.reduce((a, r) => a + r.minutes, 0) / 60)}`, `시간 ${approved.reduce((a, r) => a + r.minutes, 0) % 60}분`)}
         ${tile('확정·기록 건수', approved.length, '건')}

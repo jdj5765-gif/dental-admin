@@ -73,7 +73,7 @@ function dashboard() {
   const pending = pendingOvertime.length + pendingLate.length + pendingLeave.length;
   const summary = demoRole === 'staff'
     ? `${metric('내 잔여 연차', `${viewer().total - viewer().used}일`, '승인된 사용 일수 반영')}${metric('내 지각 기록', '1건', '확인 대기')}${metric('내 초과근무', '40분', '확인 대기')}${metric('내 신청 대기', `${pending}건`, '연차·초과근무·지각')}`
-    : `${metric('근태 관리 직원', '5명', '실장 1 · 직원 4')}${metric('이번 달 지각', '3건', '최종 확인 1 · 확인 대기 2')}${metric('초과근무', '3시간 5분', '확정 기록만 포함')}${metric('확인 대기', `${pending}건`, demoRole === 'manager' ? '실장 1차 확인' : '대표원장 최종 확인')}`;
+    : `${metric('근태 관리 직원', '5명', '실장 1 · 직원 4')}${metric('이번 달 지각', '3건', '최종 확인 1 · 확인 대기 2')}${metric('초과근무', '1시간 20분', '확정 기록만 포함')}${metric('확인 대기', `${pending}건`, demoRole === 'manager' ? '실장 1차 확인' : '대표원장 최종 확인')}`;
   const pendingRows = [
     ...pendingLeave.map((row) => `<tr><td>연차</td><td class="name">${esc(row.name)}</td><td>${row.period}</td><td>${status(row.status)}</td></tr>`),
     ...pendingOvertime.map((row) => `<tr><td>초과근무</td><td class="name">${esc(row.name)}</td><td>${row.date}</td><td>${status(row.status)}</td></tr>`),
