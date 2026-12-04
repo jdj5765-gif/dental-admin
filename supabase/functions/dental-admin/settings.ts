@@ -2,7 +2,7 @@ import { sql, audit, settings } from './db.ts';
 import { holidayYear } from './holidays.ts';
 import {
   asDate, bad, canViewAll, denied, durationMinutes, HttpError, managerUp, monthBounds,
-  numberId, owner, text, validDate, validDays, validMonth, validTime, type User,
+  numberId, owner, requireManagedRole, text, validDate, validDays, validMonth, validTime, type User,
 } from './utils.ts';
 
 export async function getSettings(actor: User) {
@@ -127,6 +127,7 @@ export async function saveOverride(actor: User,input:any) {
   const userId=numberId(input?.user_id),date=validDate(input?.work_date);
   const target=await sql`select role from dental_hr.users where id=${userId}`;
   if (!target[0]) throw new HttpError(404,'직원을 찾을 수 없습니다.');
+  requireManagedRole(target[0].role);
   if (!owner(actor)&&target[0].role!=='staff') denied();
   const isWorkday=input?.is_workday===true||['true','1','on'].includes(String(input?.is_workday));
   const start=isWorkday?validTime(input?.work_start):null;
@@ -156,6 +157,7 @@ export async function deleteOverride(actor: User,idInput:unknown) {
       join dental_hr.users u on u.id=o.user_id where o.id=${id} for update of o`;
     if (!rows[0]) throw new HttpError(404,'근무 예외를 찾을 수 없습니다.');
     const row=rows[0];
+    requireManagedRole(row.role);
     if (!owner(actor)&&row.role!=='staff') denied();
     const date=asDate(row.work_date);
     if (await approvedLeaveOn(tx,Number(row.user_id),date))

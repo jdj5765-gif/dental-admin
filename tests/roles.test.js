@@ -117,6 +117,16 @@ test('legacy users migrate and three roles enforce attendance permissions', asyn
 
   const date = new Date().toLocaleDateString('sv-SE');
   const row = { user_id: staff.id, work_date: date, actual_in: '09:01', actual_out: '18:00' };
+  assert.equal((await request('GET', '/api/staff/7/badge', null, owner)).status, 400);
+  assert.equal((await request('POST', '/api/attendance/check-in', {}, owner)).status, 400);
+  assert.equal((await request('POST', '/api/attendance/check-out', {}, owner)).status, 400);
+  assert.equal((await request('POST', '/api/attendance', { ...row, user_id: 7 }, owner)).status, 400);
+  assert.equal((await request('POST', '/api/overtime', {
+    user_id: 7, work_date: date, start_time: '18:00', end_time: '19:00',
+  }, owner)).status, 400);
+  assert.equal((await request('PUT', '/api/staff/7/weekly-schedule', { rows: [] }, owner)).status, 400);
+  assert.equal((await request('PUT', '/api/staff/7', { work_start: '10:00' }, owner)).status, 400);
+  assert.equal((await request('GET', '/api/dashboard', null, owner)).data.myToday, null);
   assert.equal((await request('POST', '/api/attendance', row, staff.auth)).status, 403);
   assert.equal((await request('POST', '/api/attendance/check-in', {}, staff.auth)).status, 403);
   assert.equal((await request('POST', '/api/attendance/check-out', {}, staff.auth)).status, 403);

@@ -13,6 +13,9 @@ const denied = () => { throw new HttpError(403, '권한이 없습니다.'); };
 const isManagerUp = (u) => u.role === 'owner' || u.role === 'manager';
 const isOwner = (u) => u.role === 'owner';
 const canViewAll = (u) => isManagerUp(u);
+const requireManagedRole = (role) => {
+  if (role === 'owner' || role === 'director') bad('근태 관리 대상이 아닙니다.');
+};
 const canApprove = (u) =>
   L.get('approver_role') === 'owner_manager' ? isManagerUp(u) : isOwner(u);
 
@@ -88,19 +91,19 @@ function dashboard(user, q) {
   const staffOnly = !canViewAll(user);
 
   const staff = db.prepare(`SELECT ${USER_COLS} FROM users WHERE status!='resigned' ORDER BY role, name`).all();
-  const leaves = (staffOnly ? staff.filter((s) => s.id === user.id) : staff.filter((s) => s.role !== 'director'))
+  const leaves = (staffOnly ? staff.filter((s) => s.id === user.id) : staff.filter((s) => ['manager','staff'].includes(s.role)))
     .map((s) => ({ id: s.id, name: s.name, position: s.position, ...L.leaveSummary(s.id, month.slice(0, 4)) }));
 
-  const mine = staffOnly ? ` AND user_id=${user.id}` : ` AND user_id IN (SELECT id FROM users WHERE role!='director')`;
+  const mine = staffOnly ? ` AND user_id=${user.id}` : ` AND user_id IN (SELECT id FROM users WHERE role IN ('manager','staff'))`;
   const overtime = db.prepare(`SELECT COALESCE(SUM(minutes),0) AS m, COUNT(*) AS c
     FROM overtime_requests WHERE status IN ('approved','recorded') AND substr(work_date,1,7)=?${mine}`).get(month);
   const otByUser = db.prepare(`SELECT u.id, u.name, COALESCE(SUM(o.minutes),0) AS minutes
     FROM users u LEFT JOIN overtime_requests o
       ON o.user_id=u.id AND o.status IN ('approved','recorded') AND substr(o.work_date,1,7)=?
-    WHERE u.status!='resigned'${staffOnly ? ` AND u.id=${user.id}` : " AND u.role!='director'"}
+    WHERE u.status!='resigned'${staffOnly ? ` AND u.id=${user.id}` : " AND u.role IN ('manager','staff')"}
     GROUP BY u.id ORDER BY minutes DESC`).all(month);
 
-  const mineA = staffOnly ? ` AND a.user_id=${user.id}` : ` AND a.user_id IN (SELECT id FROM users WHERE role!='director')`;
+  const mineA = staffOnly ? ` AND a.user_id=${user.id}` : ` AND a.user_id IN (SELECT id FROM users WHERE role IN ('manager','staff'))`;
   const late = db.prepare(`SELECT COUNT(*) AS c, COALESCE(SUM(a.late_minutes),0) AS m
     FROM attendance a JOIN late_reviews r ON r.attendance_id=a.id
     WHERE a.late_minutes>0 AND a.excused=0 AND r.status IN ('approved','recorded')
@@ -115,14 +118,15 @@ function dashboard(user, q) {
     JOIN users u ON u.id=a.user_id WHERE r.status='pending'${mineA}
     ORDER BY a.work_date DESC LIMIT 50`).all();
 
-  const mineR = staffOnly ? ` AND r.user_id=${user.id}` : '';
+  const mineR = staffOnly ? ` AND r.user_id=${user.id}` : ` AND u.role IN ('manager','staff')`;
   const pendingLeave = db.prepare(`SELECT r.*, u.name FROM leave_requests r JOIN users u ON u.id=r.user_id
     WHERE r.status='pending'${mineR} ORDER BY r.created_at`).all();
   const pendingOt = db.prepare(`SELECT r.*, u.name FROM overtime_requests r JOIN users u ON u.id=r.user_id
     WHERE r.status='pending'${mineR} ORDER BY r.created_at`).all();
 
-  const myToday = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?')
-    .get(user.id, L.today()) || null;
+  const myToday = ['manager','staff'].includes(user.role)
+    ? db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, L.today()) || null
+    : null;
 
   return {
     month,
@@ -173,8 +177,10 @@ function createStaff(user, b) {
       b.username, name, role, position, hireDate, status,
       workStart, workEnd, workDays, entitlementDays, salt, hash);
     const id = Number(r.lastInsertRowid);
-    issueBadge(id);
-    saveLeaveEntitlement(user, id, L.today().slice(0, 4), entitlementDays);
+    if (role !== 'owner') {
+      issueBadge(id);
+      saveLeaveEntitlement(user, id, L.today().slice(0, 4), entitlementDays);
+    }
     L.audit(user, 'staff.create', 'user', id, `${name} (${role})`);
     db.exec('COMMIT');
     return { id };
@@ -257,6 +263,7 @@ function setLeaveEntitlement(user, id, yearInput, input) {
   if (!isManagerUp(user)) denied();
   const target = db.prepare('SELECT role,name FROM users WHERE id=?').get(id);
   if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
+  requireManagedRole(target.role);
   if (!isOwner(user) && target.role !== 'staff') denied();
   const year = validLeaveYear(yearInput);
   const days = validEntitlementDays(input && input.days);
@@ -362,7 +369,7 @@ function badgeTarget(user, id) {
   const target = db.prepare('SELECT id,name,role FROM users WHERE id=?').get(id);
   if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
   if (!isManagerUp(user) && user.id !== id) denied();
-  if (target.role === 'director') bad('출퇴근 관리 대상이 아닙니다.');
+  requireManagedRole(target.role);
   return target;
 }
 
@@ -453,7 +460,8 @@ function scanAttendance(token, body) {
   if (!/^DBA1\.[A-Za-z0-9_-]{43}$/.test(code)) bad('등록된 직원 QR이 아닙니다.');
   const target = db.prepare(`SELECT u.* FROM attendance_badges b
     JOIN users u ON u.id=b.user_id WHERE b.token=?`).get(code);
-  if (!target || target.status !== 'active' || target.role === 'director') bad('사용할 수 없는 직원 QR입니다.');
+  if (!target || target.status !== 'active' || !['manager','staff'].includes(target.role))
+    bad('사용할 수 없는 직원 QR입니다.');
 
   const now = new Date();
   const { date, time, schedule, afterMidnight } = attendanceContext(target, now);
@@ -515,6 +523,15 @@ function updateStaff(user, id, b) {
   if (b.role !== undefined && !['owner', 'manager', 'staff'].includes(String(b.role)) &&
       !(target.role === 'director' && b.role === 'director'))
     bad('올바른 권한을 선택하세요.');
+
+  if (['owner','director'].includes(target.role) &&
+      ['work_start','work_end','work_days'].some((field) =>
+        b[field] !== undefined && String(b[field]) !== String(target[field])))
+    bad('근태 관리 대상이 아닌 계정의 근무시간은 수정할 수 없습니다.');
+  if (target.role === 'director' && (b.role === undefined || b.role === 'director') &&
+      ['name','position','hire_date'].some((field) =>
+        b[field] !== undefined && String(b[field]) !== String(target[field])))
+    bad('기존 원장 계정은 권한 변경 또는 퇴사 처리만 할 수 있습니다.');
 
   const fields = ['name', 'role', 'position', 'hire_date', 'status', 'work_start', 'work_end', 'work_days'];
   const updates = [];
@@ -580,7 +597,7 @@ function listLeave(user, q) {
     w.push('r.start_date < ? AND r.end_date >= ?');
     p.push(`${L.shiftMonth(q.month, 1)}-01`, `${q.month}-01`);
   }
-  return db.prepare(`SELECT r.*, u.name, u.position, d.name AS decider
+  return db.prepare(`SELECT r.*, u.name, u.position, u.role, d.name AS decider
     FROM leave_requests r JOIN users u ON u.id=r.user_id
     LEFT JOIN users d ON d.id=r.decided_by
     WHERE ${w.join(' AND ')} ORDER BY r.start_date DESC, r.id DESC`).all(...p);
@@ -590,6 +607,7 @@ function createLeave(user, b) {
   const uid = b.user_id && isManagerUp(user) ? Number(b.user_id) : user.id;
   const target = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
   if (!target) bad('직원 정보가 없습니다.');
+  requireManagedRole(target.role);
   const type = b.type || 'annual';
   if (!['annual', 'half_am', 'half_pm', 'hourly'].includes(type)) bad('올바른 연차 구분을 선택하세요.');
   const start = validDate(b.start_date);
@@ -624,6 +642,7 @@ function decide(kind, user, id, b) {
   try {
     const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id);
     if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
+    requireManagedRole(db.prepare('SELECT role FROM users WHERE id=?').get(row.user_id).role);
     if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
     const status = b.status === 'approved' ? 'approved' : 'rejected';
     if (kind === 'leave' && status === 'approved') {
@@ -658,6 +677,7 @@ function decideOvertime(user, id, body) {
   try {
     const row = db.prepare('SELECT * FROM overtime_requests WHERE id=?').get(id);
     if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
+    requireManagedRole(db.prepare('SELECT role FROM users WHERE id=?').get(row.user_id).role);
     if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
     if (row.approval_path === 'none') bad('이 기록은 확인이 필요하지 않습니다.');
     if (user.role === 'manager') {
@@ -692,6 +712,7 @@ function cancelRequest(kind, user, id) {
   const table = kind === 'leave' ? 'leave_requests' : 'overtime_requests';
   const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id);
   if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
+  requireManagedRole(db.prepare('SELECT role FROM users WHERE id=?').get(row.user_id).role);
   if (row.user_id !== user.id && !isOwner(user)) denied();
   if (row.status !== 'pending' && !isOwner(user)) bad('승인된 신청은 대표원장만 취소할 수 있습니다.');
   db.prepare(`UPDATE ${table} SET status='canceled' WHERE id=?`).run(id);
@@ -707,7 +728,7 @@ function listOvertime(user, q) {
   else if (q.user_id) { w.push('r.user_id=?'); p.push(Number(q.user_id)); }
   if (q.status) { w.push('r.status=?'); p.push(q.status); }
   if (q.month) { w.push('substr(r.work_date,1,7)=?'); p.push(q.month); }
-  return db.prepare(`SELECT r.*, u.name, u.position, d.name AS decider
+  return db.prepare(`SELECT r.*, u.name, u.position, u.role, d.name AS decider
     FROM overtime_requests r JOIN users u ON u.id=r.user_id
     LEFT JOIN users d ON d.id=r.decided_by
     WHERE ${w.join(' AND ')} ORDER BY r.work_date DESC, r.id DESC`).all(...p);
@@ -723,6 +744,7 @@ function createOvertime(user, b) {
   const uid = b.user_id && isManagerUp(user) ? Number(b.user_id) : user.id;
   const target = db.prepare('SELECT name,role FROM users WHERE id=?').get(uid);
   if (!target) bad('직원 정보가 없습니다.');
+  requireManagedRole(target.role);
   const date = validDate(b.work_date);
   const startTime = validTime(b.start_time, '시작시간');
   const endTime = validTime(b.end_time, '종료시간');
@@ -885,6 +907,7 @@ function setWeeklySchedule(user, id, body) {
   if (!isManagerUp(user)) denied();
   const target = db.prepare('SELECT id,name,role FROM users WHERE id=?').get(id);
   if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
+  requireManagedRole(target.role);
   if (!isOwner(user) && target.role !== 'staff') denied();
   if (!Array.isArray(body.rows) || body.rows.length !== 7) bad('월요일부터 일요일까지 7일 근무표를 입력하세요.');
   const rows = body.rows.map((row) => {
@@ -943,6 +966,7 @@ function saveScheduleOverride(user, body) {
   const userId = Number(body.user_id);
   const target = db.prepare('SELECT id,name,role FROM users WHERE id=?').get(userId);
   if (!target) bad('직원을 선택하세요.');
+  requireManagedRole(target.role);
   if (!isOwner(user) && target.role !== 'staff') denied();
   const date = validDate(body.work_date);
   const isWorkday = body.is_workday === true || body.is_workday === 1 || body.is_workday === '1';
@@ -968,6 +992,7 @@ function deleteScheduleOverride(user, id) {
   const row = db.prepare(`SELECT o.*,u.role,u.name FROM work_overrides o
     JOIN users u ON u.id=o.user_id WHERE o.id=?`).get(id);
   if (!row) throw new HttpError(404, '근무 예외를 찾을 수 없습니다.');
+  requireManagedRole(row.role);
   if (!isOwner(user) && row.role !== 'staff') denied();
   db.prepare('DELETE FROM work_overrides WHERE id=?').run(id);
   L.audit(user, 'schedule.delete', 'user', row.user_id, `${row.name} ${row.work_date}`);
@@ -1033,7 +1058,7 @@ function listLateReviews(user, q) {
   const params = canViewAll(user) ? [month] : [month, user.id];
   return db.prepare(`SELECT r.*,a.user_id,a.work_date,a.scheduled_in,a.actual_in,
     a.late_minutes,a.late_reason,a.excused,a.note AS attendance_note,
-    u.name,m.name AS manager_name,f.name AS final_name
+    u.name,u.role,m.name AS manager_name,f.name AS final_name
     FROM late_reviews r JOIN attendance a ON a.id=r.attendance_id
     JOIN users u ON u.id=a.user_id
     LEFT JOIN users m ON m.id=r.manager_confirmed_by
@@ -1053,6 +1078,8 @@ function decideLateReview(user, attendanceId, body) {
   try {
     const row = db.prepare('SELECT * FROM late_reviews WHERE attendance_id=?').get(attendanceId);
     if (!row) throw new HttpError(404, '지각 기록을 찾을 수 없습니다.');
+    requireManagedRole(db.prepare(`SELECT u.role FROM attendance a JOIN users u ON u.id=a.user_id
+      WHERE a.id=?`).get(attendanceId).role);
     if (row.status !== 'pending') bad('이미 처리된 지각 기록입니다.');
     if (row.approval_path === 'none') bad('이 기록은 확인이 필요하지 않습니다.');
     if (user.role === 'manager') {
@@ -1093,6 +1120,7 @@ function listAttendance(user, q) {
 
 function checkIn(user) {
   if (!isManagerUp(user)) denied();
+  requireManagedRole(user.role);
   const now = new Date();
   const { date, time, schedule, afterMidnight } = attendanceContext(user, now);
   const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, date);
@@ -1116,6 +1144,7 @@ function checkIn(user) {
 
 function checkOut(user) {
   if (!isManagerUp(user)) denied();
+  requireManagedRole(user.role);
   const now = new Date();
   const { date, time } = attendanceContext(user, now);
   const exist = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, date);
@@ -1132,7 +1161,7 @@ function upsertAttendance(user, b) {
   const uid = Number(b.user_id);
   const target = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
   if (!target) bad('직원을 확인하세요.');
-  if (target.role === 'director') bad('출퇴근 관리 대상이 아닙니다.');
+  requireManagedRole(target.role);
   const date = validDate(b.work_date);
   const schedule = L.effectiveSchedule(target, date);
   const scheduled = b.scheduled_in

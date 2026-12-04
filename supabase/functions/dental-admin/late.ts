@@ -1,6 +1,6 @@
 import { audit, sql, rowDate } from './db.ts';
 import { approvalPath, bad, canViewAll, denied, HttpError, monthBounds,
-  monthNow, numberId, text, validMonth, type User } from './utils.ts';
+  monthNow, numberId, requireManagedRole, text, validMonth, type User } from './utils.ts';
 
 export async function syncLateReview(tx: any, attendanceId: number, user: User,
   lateMinutes: number) {
@@ -23,7 +23,7 @@ export async function listLateReviews(actor: User, query: URLSearchParams) {
   const rows=canViewAll(actor) && !wanted
     ? await sql`select r.*,a.user_id,a.work_date,a.scheduled_in,a.actual_in,
       a.late_minutes,a.late_reason,a.excused,a.note as attendance_note,
-      u.name,u.position,m.name as manager_name,f.name as final_name
+      u.name,u.position,u.role,m.name as manager_name,f.name as final_name
       from dental_hr.late_reviews r join dental_hr.attendance a on a.id=r.attendance_id
       join dental_hr.users u on u.id=a.user_id
       left join dental_hr.users m on m.id=r.manager_confirmed_by
@@ -32,7 +32,7 @@ export async function listLateReviews(actor: User, query: URLSearchParams) {
       order by a.work_date desc,u.name`
     : await sql`select r.*,a.user_id,a.work_date,a.scheduled_in,a.actual_in,
       a.late_minutes,a.late_reason,a.excused,a.note as attendance_note,
-      u.name,u.position,m.name as manager_name,f.name as final_name
+      u.name,u.position,u.role,m.name as manager_name,f.name as final_name
       from dental_hr.late_reviews r join dental_hr.attendance a on a.id=r.attendance_id
       join dental_hr.users u on u.id=a.user_id
       left join dental_hr.users m on m.id=r.manager_confirmed_by
@@ -52,6 +52,9 @@ export async function decideLateReview(actor: User, attendanceIdInput: unknown, 
       where r.attendance_id=${attendanceId} for update of r,a`;
     const row=rows[0];
     if (!row) throw new HttpError(404,'지각 검토 기록을 찾을 수 없습니다.');
+    const target=await tx`select role from dental_hr.users where id=${row.user_id}`;
+    if (!target[0]) throw new HttpError(404,'직원 정보가 없습니다.');
+    requireManagedRole(target[0].role);
     if (row.status!=='pending') bad('이미 처리된 기록입니다.');
     if (row.approval_path==='none') denied();
     if (row.approval_path==='two_stage' && !row.manager_confirmed_at) {

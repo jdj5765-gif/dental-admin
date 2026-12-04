@@ -9,12 +9,12 @@ import { requireHolidayYear } from './holidays.ts';
 import { lateCalculationChanged, manualAttendanceTimes } from './reconcile.ts';
 import {
   bad, denied, HttpError, kstStamp, managerUp, numberId, text, userPublic,
-  validDate, validMonth, validTime, type User,
+  validDate, validMonth, validTime, requireManagedRole, type User,
 } from './utils.ts';
 
 function badgeAccess(actor: User, target: User) {
   if (!managerUp(actor) && actor.id !== target.id) denied();
-  if (target.role === 'director') bad('출퇴근 관리 대상이 아닙니다.');
+  requireManagedRole(target.role);
 }
 export async function getBadge(actor: User, idInput: unknown) {
   const id = numberId(idInput), target = await getUser(id);
@@ -82,7 +82,8 @@ export async function scanAttendance(scannerToken: string, input: any) {
   return sql.begin(async (tx: any) => {
     const targets = await tx`select u.* from dental_hr.attendance_badges b
       join dental_hr.users u on u.id=b.user_id where b.token=${code} for update of u`;
-    if (!targets[0] || targets[0].status !== 'active' || targets[0].role === 'director')
+    if (!targets[0] || targets[0].status !== 'active' ||
+        targets[0].role === 'director' || targets[0].role === 'owner')
       bad('사용할 수 없는 직원 QR입니다.');
     const target = userPublic(targets[0]);
     const recent = await tx`select scanned_at from dental_hr.attendance_scans
@@ -150,6 +151,7 @@ export async function listAttendance(actor: User, query: URLSearchParams) {
 }
 export async function checkIn(actor: User) {
   if (!managerUp(actor)) denied();
+  requireManagedRole(actor.role);
   const now = new Date(), stamp = kstStamp(now);
   const { date,schedule } = await scanWorkDate(actor,now);
   await requireStaffSchedule(actor,schedule);
@@ -173,6 +175,7 @@ export async function checkIn(actor: User) {
 }
 export async function checkOut(actor: User) {
   if (!managerUp(actor)) denied();
+  requireManagedRole(actor.role);
   const now = new Date(), stamp = kstStamp(now), {date,schedule}=await scanWorkDate(actor,now);
   await requireStaffSchedule(actor,schedule);
   if (!schedule.is_workday) bad('휴무일에는 출퇴근을 기록할 수 없습니다. 날짜별 근무 예외를 먼저 등록하세요.');
@@ -193,7 +196,7 @@ export async function upsertAttendance(actor: User,input: any) {
   if (!managerUp(actor)) denied();
   const id=numberId(input?.user_id), target=await getUser(id);
   if (!target) bad('직원과 날짜를 확인하세요.');
-  if (target!.role === 'director') bad('출퇴근 관리 대상이 아닙니다.');
+  requireManagedRole(target!.role);
   const date=validDate(input?.work_date), schedule=await scheduleFor(target!,date);
   await requireStaffSchedule(target!,schedule);
   const scheduled=validTime(input?.scheduled_in || schedule.work_start || target!.work_start);

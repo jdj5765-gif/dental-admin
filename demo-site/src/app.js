@@ -3,6 +3,9 @@
 // This preview is intentionally self-contained. All records are fictional.
 const SAMPLE_DATE = '2026-12-04';
 const DEMO_KEY = 'doctor-bae-fake-demo-session';
+const ROLE_LABEL = { owner: '대표원장', manager: '실장', staff: '직원' };
+const initialRole = new URLSearchParams(window.location.search).get('role');
+let demoRole = Object.hasOwn(ROLE_LABEL, initialRole) ? initialRole : 'owner';
 const staff = [
   { id: 1, name: '김가람', role: '대표원장', position: '대표원장', hire: '2021-03-02', total: 20, used: 6, pending: 1, schedule: '월·목 10:00–21:00 / 화·수 10:00–19:00 / 금 10:00–18:30' },
   { id: 2, name: '박지윤', role: '직원', position: '치과위생사', hire: '2023-05-15', total: 15, used: 4, pending: 0, schedule: '월·수·금 10:00–18:30 / 토 09:30–14:00' },
@@ -11,9 +14,14 @@ const staff = [
   { id: 5, name: '윤서아', role: '직원', position: '데스크', hire: '2025-02-10', total: 15, used: 2, pending: 0, schedule: '화·수·목 10:00–19:00 / 금 10:00–18:30 / 토 09:30–14:00' },
   { id: 6, name: '최하린', role: '직원', position: '진료보조', hire: '2025-06-16', total: 12, used: 1, pending: 0, schedule: '화·수·목·금 10:00–18:30 / 토 09:30–14:00' },
 ];
+const viewer = () => staff.find((person) => person.id === (demoRole === 'owner' ? 1 : demoRole === 'manager' ? 3 : 4));
+const ownRows = (rows) => demoRole === 'staff' ? rows.filter((row) => row.name === viewer().name) : rows;
+const managedStaff = () => staff.filter((person) => person.role !== '대표원장');
+const reviewPending = (rows) => rows.filter((row) => row.status.includes('대기') &&
+  (demoRole === 'staff' ? row.name === viewer().name :
+    demoRole === 'manager' ? row.status.includes('실장') : row.status.includes('대표원장')));
 const leave = [
   { name: '한도윤', period: '12.10 – 12.11', type: '연차', days: 2, status: '실장 확인 대기' },
-  { name: '김가람', period: '12.18', type: '연차', days: 1, status: '대표원장 기록' },
   { name: '이서연', period: '12.11', type: '오후 반차', days: 0.5, status: '확정' },
   { name: '윤서아', period: '11.27', type: '연차', days: 1, status: '확정' },
   { name: '박지윤', period: '11.20', type: '연차', days: 1, status: '확정' },
@@ -23,10 +31,8 @@ const overtime = [
   { date: '12.03', name: '윤서아', scheduled: '19:00', out: '20:05', minutes: 65, manager: '이서연 확인', owner: '대기', status: '대표원장 확인 대기' },
   { date: '12.02', name: '이서연', scheduled: '19:00', out: '19:35', minutes: 35, manager: '본인 기록', owner: '김가람 확인', status: '확정' },
   { date: '12.01', name: '최하린', scheduled: '18:30', out: '19:15', minutes: 45, manager: '이서연 확인', owner: '김가람 확인', status: '확정' },
-  { date: '12.01', name: '김가람', scheduled: '19:00', out: '19:20', minutes: 20, manager: '해당 없음', owner: '해당 없음', status: '기록만' },
 ];
 const attendance = [
-  { date: '12.04', name: '김가람', scheduled: '10:00', in: '09:53', out: '18:29', late: '—', status: '정상' },
   { date: '12.04', name: '이서연', scheduled: '10:00', in: '09:58', out: '18:59', late: '—', status: '정상' },
   { date: '12.04', name: '한도윤', scheduled: '10:00', in: '10:12', out: '19:10', late: '7분', status: '실장 확인 대기' },
   { date: '12.04', name: '윤서아', scheduled: '10:00', in: '10:02', out: '18:30', late: '—', status: '정상' },
@@ -55,53 +61,74 @@ const status = (label) => {
     : label.includes('대기') ? 'amber' : label.includes('기록') ? 'blue' : 'gray';
   return `<span class="pill ${tone}">${esc(label)}</span>`;
 };
-const pageHead = (title, desc) => `<div class="page-heading"><div><h1>${title}</h1><p>${desc}</p></div><span class="date-badge">예시 기준일 ${SAMPLE_DATE}</span></div>`;
+const pageHead = (title, desc) => `<div class="page-heading"><div><h1>${title}</h1>${desc ? `<p>${desc}</p>` : ''}</div><span class="date-badge">예시 기준일 ${SAMPLE_DATE}</span></div>`;
 const metric = (label, value, foot = '') => `<div class="metric"><span class="label">${label}</span><strong>${value}</strong><span class="foot">${foot}</span></div>`;
 const table = (heads, rows) => `<div class="table-wrap"><table><thead><tr>${heads.map((item) => `<th scope="col">${item}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 
 function dashboard() {
-  const pending = overtime.filter((r) => r.status.includes('대기')).length + lateReviews.filter((r) => r.status.includes('대기')).length;
-  return `${pageHead('대시보드', '직원 근무와 승인 흐름을 한눈에 확인합니다.')}
-    <div class="hero"><div><span class="smallcaps">2026년 12월 · 인사관리</span><h2>오늘의 출퇴근 현황</h2><p>QR 태그로 기록된 가짜 예시 현황입니다.</p></div><div class="hero-value">4 / 6<small>직원 출근 기록</small></div></div>
-    <div class="grid metrics">${metric('재직 직원', '6명', '대표원장 1 · 실장 1 · 직원 4')}${metric('이번 달 지각', '3건', '최종 확인 1 · 확인 대기 2')}${metric('초과근무', '3시간 25분', '확정·기록만 포함')}${metric('확인 대기', `${pending}건`, '초과근무와 지각')}</div>
-    <div class="grid two"><div class="card"><div class="card-head"><h2>오늘 출퇴근</h2>${status('QR 기록 예시')}</div>${table(['직원', '출근', '퇴근', '상태'], attendance.filter((r) => r.date === '12.04').map((r) => `<tr><td class="name">${esc(r.name)}</td><td>${r.in}</td><td>${r.out}</td><td>${status(r.status)}</td></tr>`))}</div>
-    <div class="card"><div class="card-head"><h2>확인 대기</h2><span class="pill amber">${pending}건</span></div>${table(['구분', '직원', '날짜', '단계'], [
-      ...overtime.filter((r) => r.status.includes('대기')).map((r) => `<tr><td>초과근무</td><td class="name">${esc(r.name)}</td><td>${r.date}</td><td>${status(r.status)}</td></tr>`),
-      ...lateReviews.filter((r) => r.status.includes('대기')).map((r) => `<tr><td>지각</td><td class="name">${esc(r.name)}</td><td>${r.date}</td><td>${status(r.status)}</td></tr>`),
-    ])}</div></div>
+  const shownAttendance = ownRows(attendance.filter((row) => row.date === '12.04'));
+  const pendingOvertime = reviewPending(overtime);
+  const pendingLate = reviewPending(lateReviews);
+  const pendingLeave = demoRole === 'manager' ? [] : ownRows(leave).filter((row) => row.status.includes('대기'));
+  const pending = pendingOvertime.length + pendingLate.length + pendingLeave.length;
+  const summary = demoRole === 'staff'
+    ? `${metric('내 잔여 연차', `${viewer().total - viewer().used}일`, '승인된 사용 일수 반영')}${metric('내 지각 기록', '1건', '확인 대기')}${metric('내 초과근무', '40분', '확인 대기')}${metric('내 신청 대기', `${pending}건`, '연차·초과근무·지각')}`
+    : `${metric('근태 관리 직원', '5명', '실장 1 · 직원 4')}${metric('이번 달 지각', '3건', '최종 확인 1 · 확인 대기 2')}${metric('초과근무', '3시간 5분', '확정 기록만 포함')}${metric('확인 대기', `${pending}건`, demoRole === 'manager' ? '실장 1차 확인' : '대표원장 최종 확인')}`;
+  const pendingRows = [
+    ...pendingLeave.map((row) => `<tr><td>연차</td><td class="name">${esc(row.name)}</td><td>${row.period}</td><td>${status(row.status)}</td></tr>`),
+    ...pendingOvertime.map((row) => `<tr><td>초과근무</td><td class="name">${esc(row.name)}</td><td>${row.date}</td><td>${status(row.status)}</td></tr>`),
+    ...pendingLate.map((row) => `<tr><td>지각</td><td class="name">${esc(row.name)}</td><td>${row.date}</td><td>${status(row.status)}</td></tr>`),
+  ];
+  return `${pageHead('대시보드', '')}
+    <div class="hero"><div><span class="smallcaps">2026년 12월 · 인사관리</span><h2>${demoRole === 'staff' ? '내 출퇴근 현황' : '오늘의 출퇴근 현황'}</h2><p>QR 태그로 기록된 가짜 예시 현황입니다.</p></div><div class="hero-value">${shownAttendance.length} / ${demoRole === 'staff' ? 1 : managedStaff().length}<small>직원 출근 기록</small></div></div>
+    <div class="grid metrics">${summary}</div>
+    <div class="grid two"><div class="card"><div class="card-head"><h2>${demoRole === 'staff' ? '내 출퇴근' : '오늘 출퇴근'}</h2>${status('QR 기록 예시')}</div>${table(['직원', '출근', '퇴근', '상태'], shownAttendance.map((r) => `<tr><td class="name">${esc(r.name)}</td><td>${r.in}</td><td>${r.out}</td><td>${status(r.status)}</td></tr>`))}</div>
+    <div class="card"><div class="card-head"><h2>${demoRole === 'staff' ? '내 기록 대기' : '확인 대기'}</h2><span class="pill amber">${pending}건</span></div>${table(['구분', '직원', '날짜', '단계'], pendingRows)}</div></div>
     <div class="card"><h2>운영 흐름 미리보기</h2><p class="card-sub">실제 운영에서는 관리자 권한이 있는 대표원장과 실장만 확인할 수 있습니다.</p><div class="steps"><div class="step"><b>직원이 직접 가입</b><span>가입 신청 후 실장 또는 대표원장이 승인합니다.</span></div><div class="step"><b>병원에서 QR 태그</b><span>갤럭시 또는 PC 리더기로 출퇴근을 기록합니다.</span></div><div class="step"><b>실장 → 대표원장 확인</b><span>지각과 초과근무를 두 단계로 확인합니다.</span></div></div></div>`;
 }
 
 function staffPage() {
-  return `${pageHead('직원', '권한과 직원별 근무표 설정 상태를 확인합니다.')}
-    <div class="grid metrics">${metric('대표원장', '1명', '최종 확인 및 전체 관리')}${metric('실장', '1명', '1차 확인 및 직원 관리')}${metric('직원', '4명', '본인 기록·QR 조회')}</div>
-    <div class="card"><div class="card-head"><h2>직원 목록</h2><span class="pill blue">가짜 직원 6명</span></div>${table(['이름', '권한', '직책', '입사일', '2026년 연차', '근무표'], staff.map((s) => `<tr><td class="name">${esc(s.name)}</td><td>${esc(s.role)}</td><td>${esc(s.position)}</td><td>${s.hire}</td><td>${s.total - s.used}일 남음</td><td>${status('설정됨')}</td></tr>`))}</div>
-    <div class="card"><h2>관리자 권한</h2><p class="card-sub">대표원장과 실장만 직원 전체 정보와 관리 메뉴를 봅니다.</p><div class="note">직원은 자신의 연차·근태·QR만 조회합니다. 출퇴근 기록 수정은 대표원장과 실장만 가능합니다.</div></div>`;
+  const visible = demoRole === 'staff' ? [viewer()] : staff;
+  const cards = demoRole === 'staff'
+    ? `${metric('내 권한', '직원', '본인 기록만 조회')}${metric('올해 연차', `${viewer().total}일`, '지급 예시')}${metric('사용 연차', `${viewer().used}일`, '승인된 사용')}${metric('잔여 연차', `${viewer().total - viewer().used}일`, '신청 중 별도')}`
+    : `${metric('대표원장', '1명', '최종 확인 및 전체 관리')}${metric('실장', '1명', '1차 확인 및 직원 관리')}${metric('직원', '4명', '본인 기록·QR 조회')}`;
+  return `${pageHead('직원', '')}
+    <div class="grid metrics">${cards}</div>
+    <div class="card"><div class="card-head"><h2>${demoRole === 'staff' ? '내 정보' : '직원 목록'}</h2><span class="pill blue">가짜 계정 ${visible.length}명</span></div>${table(['이름', '권한', '직책', '입사일', '2026년 연차', '근무표'], visible.map((s) => `<tr><td class="name">${esc(s.name)}</td><td>${esc(s.role)}</td><td>${esc(s.position)}</td><td>${s.hire}</td><td>${s.role === '대표원장' ? '관리 전용' : `${s.total - s.used}일 남음`}</td><td>${s.role === '대표원장' ? '관리 전용' : status('설정됨')}</td></tr>`))}</div>
+    <div class="card"><h2>권한 안내</h2><p class="card-sub">${demoRole === 'owner' ? '대표원장은 직원 전체 정보와 최종 승인 권한을 갖습니다.' : demoRole === 'manager' ? '실장은 직원 전체를 조회하고 직원의 지각·초과근무를 먼저 확인합니다.' : '직원은 본인 기록만 조회하고 자신의 QR을 사용합니다.'}</p><div class="note">${demoRole === 'staff' ? '다른 직원의 근태와 연차 정보는 이 화면에 표시되지 않습니다.' : '출퇴근 기록 수정은 대표원장과 실장만 가능합니다. 대표원장 계정은 근태 관리에서 제외됩니다.'}</div></div>`;
 }
 
 let selectedStaffId = 4;
 function leavePage() {
-  const person = staff.find((s) => s.id === selectedStaffId) || staff[3];
+  const person = demoRole === 'staff' ? viewer() : managedStaff().find((s) => s.id === selectedStaffId) || staff[3];
   const remain = person.total - person.used;
   return `${pageHead('연차', '직원별 지급·사용·잔여 일수를 확인합니다.')}
-    <div class="card"><div class="filter"><label for="leave-person">직원 선택</label><select id="leave-person">${staff.map((s) => `<option value="${s.id}" ${s.id === selectedStaffId ? 'selected' : ''}>${esc(s.name)} · ${esc(s.role)}</option>`).join('')}</select><span class="pill blue">2026년 지급일수 수동 확인 예시</span></div></div>
+    <div class="card"><div class="filter">${demoRole === 'staff' ? `<strong>${esc(person.name)}님의 연차</strong>` : `<label for="leave-person">직원 선택</label><select id="leave-person">${managedStaff().map((s) => `<option value="${s.id}" ${s.id === person.id ? 'selected' : ''}>${esc(s.name)} · ${esc(s.role)}</option>`).join('')}</select>`}<span class="pill blue">2026년 지급일수 수동 확인 예시</span></div></div>
     <div class="grid metrics">${metric('2026년 지급', `${person.total}일`, '관리자가 연도별 확정')}${metric('사용 완료', `${person.used}일`, '승인된 연차')}${metric('신청 중', `${person.pending}일`, '잔여에서 아직 차감 전')}${metric('현재 잔여', `${remain}일`, '지급 − 사용 완료')}</div>
     <div class="card"><div class="card-head"><h2>연차 신청 내역</h2><span class="pill gray">읽기 전용</span></div>${table(['직원', '사용일', '유형', '차감', '처리 상태'], leave.filter((r) => r.name === person.name).map((r) => `<tr><td class="name">${esc(r.name)}</td><td>${r.period}</td><td>${r.type}</td><td>${r.days}일</td><td>${status(r.status)}</td></tr>`))}</div>
     <div class="card"><h2>연차 계산 안내</h2><p class="card-sub">직원별 근무요일과 공휴일·날짜별 예외를 반영해 휴가 차감일을 계산합니다.</p><div class="note">이 화면의 지급일수와 사용 내역은 모두 예시입니다. 실제 운영에서는 매년 대표원장 또는 실장이 직원별 지급일수를 확인합니다.</div></div>`;
 }
 
 function overtimePage() {
-  return `${pageHead('초과근무', 'QR 퇴근 시각을 예정 퇴근과 비교해 날짜별로 기록합니다.')}
-    <div class="grid metrics">${metric('12월 기록', '5건', '날짜당 직원별 1건')}${metric('최종 확정', '2건', '대표원장 확인')}${metric('확인 대기', '2건', '실장 또는 대표원장 단계')}${metric('대표원장 본인', '1건', '승인 없이 기록만')}</div>
-    <div class="card"><div class="card-head"><h2>날짜별 초과근무</h2><span class="pill blue">QR 자동 기록 예시</span></div>${table(['날짜', '직원', '예정 퇴근', 'QR 퇴근', '초과', '실장 확인', '대표원장 확인', '상태'], overtime.map((r) => `<tr><td>${r.date}</td><td class="name">${esc(r.name)}</td><td>${r.scheduled}</td><td>${r.out}</td><td class="strong">${r.minutes}분</td><td>${esc(r.manager)}</td><td>${esc(r.owner)}</td><td>${status(r.status)}</td></tr>`))}</div>
-    <div class="card"><h2>확인 순서</h2><div class="steps"><div class="step"><b>QR 퇴근 기록</b><span>해당 직원의 요일별 근무표·날짜 예외에서 예정 종료를 읽습니다.</span></div><div class="step"><b>실장 1차 확인</b><span>직원 기록을 검토합니다. 실장 본인 기록은 대표원장에게 바로 갑니다.</span></div><div class="step"><b>대표원장 최종 확인</b><span>최종 확정합니다. 대표원장 본인 것은 기록만 남습니다.</span></div></div></div>`;
+  const visible = ownRows(overtime);
+  const approved = visible.filter((row) => row.status === '확정');
+  const pending = visible.filter((row) => row.status.includes('대기'));
+  const reviewNote = demoRole === 'owner' ? '대표원장은 실장 확인 후 최종 승인합니다.' :
+    demoRole === 'manager' ? '실장은 직원 기록을 먼저 확인합니다. 실장 본인 기록은 대표원장이 확인합니다.' :
+      '내 초과근무 기록은 실장 확인 후 대표원장이 최종 확인합니다.';
+  return `${pageHead('초과근무', '')}
+    <div class="grid metrics">${metric('12월 기록', `${visible.length}건`, '날짜당 직원별 1건')}${metric('최종 확정', `${approved.length}건`, '대표원장 확인')}${metric('확인 대기', `${pending.length}건`, '실장 또는 대표원장 단계')}</div>
+    <div class="card note">${reviewNote} 이 데모에서는 확인·수정이 저장되지 않습니다.</div>
+    <div class="card"><div class="card-head"><h2>${demoRole === 'staff' ? '내 초과근무' : '날짜별 초과근무'}</h2><span class="pill blue">QR 자동 기록 예시</span></div>${table(['날짜', '직원', '예정 퇴근', 'QR 퇴근', '초과', '실장 확인', '대표원장 확인', '상태'], visible.map((r) => `<tr><td>${r.date}</td><td class="name">${esc(r.name)}</td><td>${r.scheduled}</td><td>${r.out}</td><td class="strong">${r.minutes}분</td><td>${esc(r.manager)}</td><td>${esc(r.owner)}</td><td>${status(r.status)}</td></tr>`))}</div>
+    <div class="card"><h2>확인 순서</h2><div class="steps"><div class="step"><b>QR 퇴근 기록</b><span>해당 직원의 요일별 근무표·날짜 예외에서 예정 종료를 읽습니다.</span></div><div class="step"><b>실장 1차 확인</b><span>직원 기록을 검토합니다. 실장 본인 기록은 대표원장에게 바로 갑니다.</span></div><div class="step"><b>대표원장 최종 확인</b><span>최종 확정합니다. 대표원장 계정은 근태 관리에서 제외됩니다.</span></div></div></div>`;
 }
 
 function attendancePage() {
+  const records = ownRows(attendance), reviews = ownRows(lateReviews);
   return `${pageHead('출퇴근 · 지각', '병원에 둔 갤럭시 또는 PC QR 리더기로 기록합니다.')}
-    <div class="grid two"><div class="card"><h2>QR 스캔 흐름</h2><p class="card-sub">실제 운영 화면의 사용 흐름을 설명하는 예시입니다.</p><div class="qr-row"><div class="sample-qr" aria-hidden="true"></div><div><strong>직원별 QR 배지</strong><p class="muted small">첫 태그 출근 · 다음 태그 퇴근<br />이 그림은 스캔할 수 없는 예시입니다.</p></div></div></div><div class="card"><h2>기기 연결</h2><p class="card-sub">관리자가 치과에 놓인 스캔용 기기를 연결합니다.</p><div class="note">갤럭시 카메라와 PC용 USB 2D QR 리더기가 같은 스캐너 주소를 사용합니다. 이 데모는 카메라·기기 연결을 실행하지 않습니다.</div></div></div>
-    <div class="card"><div class="card-head"><h2>출퇴근 기록</h2><span class="pill blue">가짜 스캔 기록</span></div>${table(['날짜', '직원', '예정 출근', 'QR 출근', 'QR 퇴근', '지각', '처리'], attendance.map((r) => `<tr><td>${r.date}</td><td class="name">${esc(r.name)}</td><td>${r.scheduled}</td><td>${r.in}</td><td>${r.out}</td><td>${r.late}</td><td>${status(r.status)}</td></tr>`))}</div>
-    <div class="card"><h2>지각 확인</h2><p class="card-sub">예시 지각 분은 예정 출근 시각에서 5분 유예를 뺀 값입니다. 실장 확인 후 대표원장이 최종 확인합니다.</p>${table(['날짜', '직원', '지각', '실장 확인', '대표원장 확인', '상태'], lateReviews.map((r) => `<tr><td>${r.date}</td><td class="name">${esc(r.name)}</td><td>${r.minutes}</td><td>${esc(r.manager)}</td><td>${esc(r.owner)}</td><td>${status(r.status)}</td></tr>`))}</div>`;
+    <div class="grid two"><div class="card"><h2>QR 스캔 흐름</h2><p class="card-sub">실제 운영 화면의 사용 흐름을 설명하는 예시입니다.</p><div class="qr-row"><div class="sample-qr" aria-hidden="true"></div><div><strong>${demoRole === 'staff' ? '내 QR 배지' : '직원별 QR 배지'}</strong><p class="muted small">첫 태그 출근 · 다음 태그 퇴근<br />이 그림은 스캔할 수 없는 예시입니다.</p></div></div></div>${demoRole === 'staff' ? '' : `<div class="card"><h2>기기 연결</h2><p class="card-sub">관리자가 치과에 놓인 스캔용 기기를 연결합니다.</p><div class="note">갤럭시 카메라와 PC용 USB 2D QR 리더기가 같은 스캐너 주소를 사용합니다. 이 데모는 카메라·기기 연결을 실행하지 않습니다.</div></div>`}</div>
+    <div class="card"><div class="card-head"><h2>${demoRole === 'staff' ? '내 출퇴근 기록' : '출퇴근 기록'}</h2><span class="pill blue">가짜 스캔 기록</span></div>${table(['날짜', '직원', '예정 출근', 'QR 출근', 'QR 퇴근', '지각', '처리'], records.map((r) => `<tr><td>${r.date}</td><td class="name">${esc(r.name)}</td><td>${r.scheduled}</td><td>${r.in}</td><td>${r.out}</td><td>${r.late}</td><td>${status(r.status)}</td></tr>`))}</div>
+    <div class="card"><h2>${demoRole === 'staff' ? '내 지각 기록' : '지각 확인'}</h2><p class="card-sub">예시 지각 분은 예정 출근 시각에서 5분 유예를 뺀 값입니다. 실장 확인 후 대표원장이 최종 확인합니다.</p>${table(['날짜', '직원', '지각', '실장 확인', '대표원장 확인', '상태'], reviews.map((r) => `<tr><td>${r.date}</td><td class="name">${esc(r.name)}</td><td>${r.minutes}</td><td>${esc(r.manager)}</td><td>${esc(r.owner)}</td><td>${status(r.status)}</td></tr>`))}</div>`;
 }
 
 function schedulePage() {
@@ -111,12 +138,21 @@ function schedulePage() {
       '<tr><td>2026.12.25</td><td class="name">크리스마스</td><td><span class="pill green">연도 확인 완료</span></td></tr>',
       '<tr><td>2027.01.01</td><td class="name">새해 첫날</td><td><span class="pill amber">다음 연도 확인 필요</span></td></tr>',
     ])}<p class="footer-note">공휴일 자료는 변경될 수 있으므로 관리자가 연도별로 확인합니다.</p></div></div>
-    <div class="card"><h2>직원별 요일 근무표 예시</h2><p class="card-sub">진료시간을 전 직원의 출퇴근 기준으로 자동 적용하지 않습니다.</p>${table(['직원', '직책', '등록된 근무표'], staff.slice(1, 6).map((s) => `<tr><td class="name">${esc(s.name)}</td><td>${esc(s.position)}</td><td>${esc(s.schedule)}</td></tr>`))}</div>`;
+    <div class="card"><h2>${demoRole === 'staff' ? '내 요일 근무표 예시' : '직원별 요일 근무표 예시'}</h2><p class="card-sub">진료시간을 전 직원의 출퇴근 기준으로 자동 적용하지 않습니다.</p>${table(['직원', '직책', '등록된 근무표'], (demoRole === 'staff' ? [viewer()] : managedStaff()).map((s) => `<tr><td class="name">${esc(s.name)}</td><td>${esc(s.position)}</td><td>${esc(s.schedule)}</td></tr>`))}</div>`;
 }
 
 const pages = { dashboard, staff: staffPage, leave: leavePage, overtime: overtimePage, attendance: attendancePage, schedule: schedulePage };
 let activePage = 'dashboard';
 function render() {
+  $('#demo-role').value = demoRole;
+  $('#demo-identity').textContent = `${ROLE_LABEL[demoRole]} 화면`;
+  $('#demo-role-chip').textContent = `${ROLE_LABEL[demoRole]} 화면 미리보기`;
+  $('#schedule-group').textContent = demoRole === 'staff' ? '내 근무 일정' : '운영 설정';
+  $('.side-bottom span').textContent = `demo_view · ${ROLE_LABEL[demoRole]} · 읽기 전용`;
+  for (const [page, label] of Object.entries(demoRole === 'staff'
+    ? { staff: '내 정보', leave: '내 연차', overtime: '내 초과근무', attendance: '내 출퇴근 · 지각', schedule: '내 근무표 · 휴진일' }
+    : { staff: '직원', leave: '연차', overtime: '초과근무', attendance: '출퇴근 · 지각', schedule: '근무표 · 휴진일' }))
+    $(`#navigation [data-view="${page}"]`).textContent = label;
   $('#content').innerHTML = pages[activePage]();
   document.querySelectorAll('[data-view]').forEach((button) => {
     const active = button.dataset.view === activePage;
@@ -124,6 +160,16 @@ function render() {
     button.setAttribute('aria-current', active ? 'page' : 'false');
   });
 }
+$('#demo-role').addEventListener('change', (event) => {
+  const next = event.target.value;
+  if (!Object.hasOwn(ROLE_LABEL, next)) return;
+  demoRole = next;
+  activePage = 'dashboard';
+  const url = new URL(window.location.href);
+  url.searchParams.set('role', demoRole);
+  window.history.replaceState(null, '', url);
+  render();
+});
 function openDemo() {
   $('#login').hidden = true;
   $('#app').hidden = false;

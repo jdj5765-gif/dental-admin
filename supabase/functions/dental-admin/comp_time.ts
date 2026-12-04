@@ -1,5 +1,5 @@
 import { audit, rowDate, sql } from './db.ts';
-import { bad, canViewAll, denied, HttpError, numberId, owner, validMonth, type User } from './utils.ts';
+import { bad, canViewAll, denied, HttpError, numberId, owner, requireManagedRole, validMonth, type User } from './utils.ts';
 
 const pausedMessage = '보상휴가 전환 기준을 정할 때까지 조기퇴근 신청과 사용을 중단했습니다.';
 
@@ -57,6 +57,9 @@ export async function cancelCompTime(actor: User, idInput: unknown) {
     const row = (await tx`select * from dental_hr.comp_time_requests
       where id=${id} for update`)[0];
     if (!row) throw new HttpError(404,'조기퇴근 신청이 없습니다.');
+    const targetRole=await tx`select role from dental_hr.users where id=${row.user_id}`;
+    if (!targetRole[0]) throw new HttpError(404,'직원 정보가 없습니다.');
+    requireManagedRole(targetRole[0].role);
     if (Number(row.user_id)!==actor.id && !owner(actor)) denied();
     if (row.status!=='pending' && row.status!=='approved') bad('취소할 수 없는 신청입니다.');
     const attendance = await tx`select actual_out from dental_hr.attendance

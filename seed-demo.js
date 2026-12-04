@@ -34,8 +34,6 @@ function add(username, name, role, position, annualTotal = 15, password) {
 
 db.exec('BEGIN IMMEDIATE');
 try {
-  db.prepare(`INSERT OR IGNORE INTO leave_entitlements (user_id,year,days,confirmed_by,confirmed_at)
-    VALUES (?,?,?,?,datetime('now','localtime'))`).run(owner.id, year, 15, owner.id);
   add('demo_view', '데모 직원', 'staff', '치과위생사', 15, viewPassword);
   add('demo_manager', '김실장', 'manager', '실장');
   const staff = [
@@ -45,7 +43,7 @@ try {
   ];
   const insertWeekly = db.prepare(`INSERT INTO staff_weekly_schedules
     (user_id,weekday,is_workday,work_start,work_end,updated_by) VALUES (?,?,?,?,?,?)`);
-  for (const { id } of db.prepare('SELECT id FROM users').all()) {
+  for (const { id } of db.prepare("SELECT id FROM users WHERE role IN ('manager','staff')").all()) {
     for (let weekday = 1; weekday <= 7; weekday++) {
       const workday = weekday <= 5;
       insertWeekly.run(id, weekday, workday ? 1 : 0,

@@ -1,4 +1,4 @@
-import { beforePasswordChangeAllowed, canViewAll, type User } from './utils.ts';
+import { beforePasswordChangeAllowed, canViewAll, requireManagedRole, type User } from './utils.ts';
 import { lateCalculationChanged, manualAttendanceTimes, overtimePlan,
   previousShiftEligible } from './reconcile.ts';
 
@@ -19,6 +19,14 @@ Deno.test('legacy director sees own HR data only',()=>{
   if (!canViewAll({id:2,role:'manager'} as User) ||
       !canViewAll({id:3,role:'owner'} as User))
     throw new Error('admins lost staff-wide access');
+});
+Deno.test('management-only and retired roles cannot enter employee workflows',()=>{
+  for (const role of ['owner','director'] as const) {
+    let rejected=false;
+    try { requireManagedRole(role); } catch { rejected=true; }
+    if (!rejected) throw new Error(`${role} entered managed-staff workflow`);
+  }
+  for (const role of ['manager','staff'] as const) requireManagedRole(role);
 });
 Deno.test('reconciliation preserves unchanged approval and flags changed review',()=>{
   const existing={source:'qr',status:'approved',start_time:'18:00',end_time:'19:00',

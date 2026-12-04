@@ -48,9 +48,9 @@ test('overtime and lateness require manager then owner; own records follow role 
   const ownManagerOvertime = db.prepare(`SELECT id FROM overtime_requests WHERE user_id=?`).get(manager.id);
   assert.throws(() => A.decide('overtime', manager, ownManagerOvertime.id, { status: 'approved' }), /권한/);
   A.decide('overtime', owner, ownManagerOvertime.id, { status: 'approved' });
-  assert.equal(A.createOvertime(owner, { work_date: date, start_time: '18:00',
-    end_time: '19:00' }).status, 'recorded');
-  assert.equal(A.overtimeSummary(owner).approved_minutes, 60);
+  assert.throws(() => A.createOvertime(owner, { work_date: date, start_time: '18:00',
+    end_time: '19:00' }), /근태 관리 대상/);
+  assert.equal(A.overtimeSummary(owner).approved_minutes, 0);
   assert.equal(A.overtimeSummary(manager).approved_minutes, 60);
 
   A.upsertAttendance(manager, { user_id: staff.id, work_date: date,
@@ -73,8 +73,7 @@ test('overtime and lateness require manager then owner; own records follow role 
   const managerReview = A.listLateReviews(owner, { month: '2026-12' }).find((r) => r.user_id === manager.id);
   assert.equal(managerReview.approval_path, 'owner_only');
   assert.equal(A.decideLateReview(owner, managerReview.attendance_id, { status: 'approved' }).status, 'approved');
-  A.upsertAttendance(owner, { user_id: owner.id, work_date: date, actual_in: '10:30' });
-  const ownerReview = A.listLateReviews(owner, { month: '2026-12' }).find((r) => r.user_id === owner.id);
-  assert.equal(ownerReview.status, 'recorded');
-  assert.equal(ownerReview.final_confirmed_by, null);
+  assert.throws(() => A.upsertAttendance(owner, { user_id: owner.id, work_date: date,
+    actual_in: '10:30' }), /근태 관리 대상/);
+  assert.equal(A.listLateReviews(owner, { month: '2026-12' }).some((r) => r.user_id === owner.id), false);
 });

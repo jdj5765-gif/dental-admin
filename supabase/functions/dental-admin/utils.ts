@@ -15,6 +15,9 @@ export type User = {
 export const managerUp = (u: User) => u.role === 'owner' || u.role === 'manager';
 export const canViewAll = (u: User) => managerUp(u);
 export const owner = (u: User) => u.role === 'owner';
+export function requireManagedRole(role: Role) {
+  if (role === 'director' || role === 'owner') bad('근태 관리 대상이 아닙니다.');
+}
 export function beforePasswordChangeAllowed(method: string, path: string,
   targetId: number, userId: number, segments: string[]) {
   return method==='GET' && path==='/api/me' ||

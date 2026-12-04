@@ -5,7 +5,7 @@ import { requireHolidayYear } from './holidays.ts';
 import { overtimePlan } from './reconcile.ts';
 import {
   approvalPath, asDate, bad, canViewAll, denied, durationMinutes, HttpError,
-  kstStamp, managerUp, numberId, owner, text, validDate, validMonth, type User,
+  kstStamp, managerUp, numberId, owner, requireManagedRole, text, validDate, validMonth, type User,
 } from './utils.ts';
 
 const leaveTypes = ['annual','half_am','half_pm','hourly'];
@@ -22,13 +22,13 @@ export async function listLeave(actor: User, query: URLSearchParams) {
     `${new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),1)).toISOString().slice(0,7)}-01`] : null;
   const userId = canViewAll(actor) && wanted ? numberId(wanted) : actor.id;
   const rows = canViewAll(actor) && !wanted
-    ? await sql`select r.*,u.name,u.position,d.name as decider from dental_hr.leave_requests r
+    ? await sql`select r.*,u.name,u.position,u.role,d.name as decider from dental_hr.leave_requests r
       join dental_hr.users u on u.id=r.user_id left join dental_hr.users d on d.id=r.decided_by
       where (${status}::text is null or r.status=${status})
         and (${range?.[0] ?? null}::date is null or
           (r.start_date<${range?.[1] ?? null}::date and r.end_date>=${range?.[0] ?? null}::date))
       order by r.start_date desc,r.id desc`
-    : await sql`select r.*,u.name,u.position,d.name as decider from dental_hr.leave_requests r
+    : await sql`select r.*,u.name,u.position,u.role,d.name as decider from dental_hr.leave_requests r
       join dental_hr.users u on u.id=r.user_id left join dental_hr.users d on d.id=r.decided_by
       where r.user_id=${userId} and (${status}::text is null or r.status=${status})
         and (${range?.[0] ?? null}::date is null or
@@ -53,8 +53,9 @@ export async function createLeave(actor: User, input: any) {
   return sql.begin(async (tx: any) => {
     const locked=await tx`select id from dental_hr.users where id=${userId} for update`;
     if (!locked[0]) bad('직원 정보가 없습니다.');
-    const target=await getUser(userId,tx);
+  const target=await getUser(userId,tx);
     if (!target) bad('직원 정보가 없습니다.');
+    requireManagedRole(target!.role);
     await requireHolidayYear(start.slice(0,4),tx);
     await requireNoCompTimeOverlap(tx,userId,start,end);
     const perDay=Number(await setting('annual_hours_per_day',tx)||8);
@@ -79,13 +80,13 @@ export async function listOvertime(actor: User, query: URLSearchParams) {
     `${new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),1)).toISOString().slice(0,7)}-01`] : null;
   const userId = canViewAll(actor) && wanted ? numberId(wanted) : actor.id;
   const rows = canViewAll(actor) && !wanted
-    ? await sql`select r.*,u.name,u.position,d.name as decider from dental_hr.overtime_requests r
+    ? await sql`select r.*,u.name,u.position,u.role,d.name as decider from dental_hr.overtime_requests r
       join dental_hr.users u on u.id=r.user_id left join dental_hr.users d on d.id=r.decided_by
       where (${status}::text is null or r.status=${status})
         and (${range?.[0] ?? null}::date is null or
           (r.work_date>=${range?.[0] ?? null}::date and r.work_date<${range?.[1] ?? null}::date))
       order by r.work_date desc,r.id desc`
-    : await sql`select r.*,u.name,u.position,d.name as decider from dental_hr.overtime_requests r
+    : await sql`select r.*,u.name,u.position,u.role,d.name as decider from dental_hr.overtime_requests r
       join dental_hr.users u on u.id=r.user_id left join dental_hr.users d on d.id=r.decided_by
       where r.user_id=${userId} and (${status}::text is null or r.status=${status})
         and (${range?.[0] ?? null}::date is null or
@@ -103,6 +104,7 @@ export async function createOvertime(actor: User, input: any) {
   const userId = input?.user_id && managerUp(actor) ? numberId(input.user_id) : actor.id;
   const target = await getUser(userId);
   if (!target) bad('직원 정보가 없습니다.');
+  requireManagedRole(target!.role);
   const date = validDate(input?.work_date);
   const start = String(input?.start_time ?? ''), end = String(input?.end_time ?? '');
   if (start === end) bad('시작·종료 시간이 같을 수 없습니다.');
@@ -187,13 +189,14 @@ export async function decide(actor: User, kind: 'leave'|'overtime', idInput: unk
       const rows = await tx`select * from dental_hr.leave_requests where id=${id} for update`;
       const row = rows[0];
       if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
+      const target=await getUser(Number(row.user_id),tx);
+      if (!target) throw new HttpError(404,'직원 정보가 없습니다.');
+      requireManagedRole(target.role);
       if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
       if (actor.id===Number(row.user_id) && !owner(actor)) denied();
       if (status === 'approved') {
         await requireNoCompTimeOverlap(tx,Number(row.user_id),
           asDate(row.start_date),asDate(row.end_date));
-        const target=await getUser(Number(row.user_id),tx);
-        if (!target) throw new HttpError(404,'직원 정보가 없습니다.');
         const recalculated=await leaveDays(target,String(row.type),asDate(row.start_date),
           asDate(row.end_date),Number(row.hours),
           Number(await setting('annual_hours_per_day',tx)||8),tx);
@@ -214,6 +217,9 @@ export async function decide(actor: User, kind: 'leave'|'overtime', idInput: unk
       const rows = await tx`select * from dental_hr.overtime_requests where id=${id} for update`;
       const row=rows[0];
       if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
+      const target=await getUser(Number(row.user_id),tx);
+      if (!target) throw new HttpError(404,'직원 정보가 없습니다.');
+      requireManagedRole(target.role);
       if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
       if (row.approval_path==='none') denied();
       if (row.approval_path==='two_stage' && !row.manager_confirmed_at) {
@@ -249,6 +255,9 @@ export async function cancelRequest(actor: User, kind: 'leave'|'overtime', idInp
       : await tx`select user_id,status from dental_hr.overtime_requests where id=${id} for update`;
     const row = rows[0];
     if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
+    const target=await getUser(Number(row.user_id),tx);
+    if (!target) throw new HttpError(404,'직원 정보가 없습니다.');
+    requireManagedRole(target.role);
     if (Number(row.user_id) !== actor.id && !owner(actor)) denied();
     if (row.status !== 'pending' && !owner(actor)) bad('승인된 신청은 대표원장만 취소할 수 있습니다.');
     if (kind === 'leave')

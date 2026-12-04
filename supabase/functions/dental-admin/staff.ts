@@ -2,7 +2,7 @@ import { sql, audit, leaveSummary } from './db.ts';
 import { hashPassword, newToken } from './auth.ts';
 import {
   bad, denied, durationMinutes, HttpError, canViewAll, managerUp, owner, numberId, validDate,
-  validDays, validTime, validYear, text, userPublic, type User, type Role,
+  validDays, validTime, validYear, requireManagedRole, text, userPublic, type User, type Role,
   today,
 } from './utils.ts';
 
@@ -66,10 +66,10 @@ export async function createStaff(actor: User, input: any) {
           ${annual},${credential.salt},${credential.hash},${credential.iterations})
         returning id`;
       const id = Number(result[0].id), year = today().slice(0,4);
-      await tx`insert into dental_hr.leave_entitlements
+      if (fields.role !== 'owner') await tx`insert into dental_hr.leave_entitlements
         (user_id,year,days,confirmed_by,confirmed_at)
         values (${id},${year},${annual},${actor.id},now())`;
-      await tx`insert into dental_hr.attendance_badges (user_id,token)
+      if (fields.role !== 'owner') await tx`insert into dental_hr.attendance_badges (user_id,token)
         values (${id},${'DBA1.' + newToken()})`;
       await audit(tx, actor, 'staff.create', 'user', id, `${fields.name} (${fields.role})`);
       return { id };
@@ -87,6 +87,14 @@ export async function updateStaff(actor: User, idInput: unknown, input: any) {
     if (!rows[0]) throw new HttpError(404, '직원을 찾을 수 없습니다.');
     const previous = userPublic(rows[0]), fields = staffFields(input, previous);
     if (!owner(actor) && (previous.role !== 'staff' || fields.role !== 'staff')) denied();
+    if (['owner','director'].includes(previous.role) &&
+        ['work_start','work_end','work_days'].some((key) =>
+          String(fields[key as keyof typeof fields]) !== String(previous[key as keyof User])))
+      bad('근태 관리 대상이 아닌 계정의 근무시간은 수정할 수 없습니다.');
+    if (previous.role === 'director' && fields.role === 'director' &&
+        ['name','position','hire_date'].some((key) =>
+          String(fields[key as keyof typeof fields]) !== String(previous[key as keyof User])))
+      bad('기존 원장 계정은 권한 변경 또는 퇴사 처리만 할 수 있습니다.');
     const changes: string[] = [];
     for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
       if (String(fields[key]) !== String(previous[key as keyof User]))
@@ -185,6 +193,7 @@ export async function setEntitlement(actor: User, idInput: unknown, yearInput: u
   return sql.begin(async (tx: any) => {
     const target = await tx`select role from dental_hr.users where id=${id} for update`;
     if (!target[0]) throw new HttpError(404, '직원을 찾을 수 없습니다.');
+    requireManagedRole(target[0].role);
     if (!owner(actor) && target[0].role !== 'staff') denied();
     const summary = await leaveSummary(id, year, tx);
     if (days < summary.used) bad(`이미 승인된 연차 ${summary.used}일보다 적게 설정할 수 없습니다.`);
@@ -221,6 +230,7 @@ export async function putWeeklySchedule(actor: User, idInput: unknown, input: an
   if (!managerUp(actor)) denied();
   const id=numberId(idInput), target=await sql`select role from dental_hr.users where id=${id}`;
   if (!target[0]) throw new HttpError(404,'직원을 찾을 수 없습니다.');
+  requireManagedRole(target[0].role);
   if (!owner(actor) && target[0].role!=='staff') denied();
   const rows=input?.rows;
   if (!Array.isArray(rows) || rows.length!==7 ||

@@ -42,8 +42,7 @@ test('QR attendance is scoped, one-way, and revocable', async (t) => {
   const id = created.data.id;
   const weekly = await request('PUT', `/api/staff/${id}/weekly-schedule`, { rows:
     Array.from({ length: 7 }, (_, index) => ({ weekday: index + 1,
-      is_workday: index < 5, work_start: index < 5 ? '09:00' : null,
-      work_end: index < 5 ? '18:00' : null })) }, ownerAuth);
+      is_workday: true, work_start: '09:00', work_end: '18:00' })) }, ownerAuth);
   assert.equal(weekly.status, 200);
   const year = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }).slice(0, 4);
   assert.equal((await request('POST', '/api/holidays',
@@ -65,14 +64,11 @@ test('QR attendance is scoped, one-way, and revocable', async (t) => {
   assert.equal((await request('POST', '/api/attendance/check-in', { work_date: '1999-01-01', time: '23:59' }, staffAuth)).status, 403);
   assert.equal((await request('POST', '/api/attendance/check-out', { work_date: '1999-01-01', time: '23:59' }, staffAuth)).status, 403);
 
-  const manualIn = await request('POST', '/api/attendance/check-in', { work_date: '1999-01-01', time: '23:59' }, ownerAuth);
-  assert.equal(manualIn.status, 200);
+  assert.equal((await request('POST', '/api/attendance/check-in', { work_date: '1999-01-01', time: '23:59' }, ownerAuth)).status, 400);
   assert.equal((await request('POST', '/api/attendance/check-in', {}, ownerAuth)).status, 400);
   assert.equal(db.prepare('SELECT 1 FROM attendance WHERE user_id=1 AND work_date=?').get('1999-01-01'), undefined);
-  const ownerDate = require('../lib.js').today();
-  assert.equal(db.prepare('SELECT actual_in FROM attendance WHERE user_id=1 AND work_date=?').get(ownerDate).actual_in, manualIn.data.time);
-  const manualOut = await request('POST', '/api/attendance/check-out', { work_date: '1999-01-01', time: '23:59' }, ownerAuth);
-  assert.equal(manualOut.status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM attendance WHERE user_id=1').get().n, 0);
+  assert.equal((await request('POST', '/api/attendance/check-out', { work_date: '1999-01-01', time: '23:59' }, ownerAuth)).status, 400);
   assert.equal((await request('POST', '/api/attendance/check-out', {}, ownerAuth)).status, 400);
 
   const rotated = await request('POST', `/api/staff/${id}/badge/rotate`, {}, ownerAuth);

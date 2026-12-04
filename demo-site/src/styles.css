@@ -51,7 +51,9 @@ h1, h2, h3 { letter-spacing: -.035em; }
 .brand small { color: #a6acb7; font-size: 13px; }
 .side-identity { margin: 0 16px 24px; padding: 18px; border: 1px solid #3a3d45; border-radius: 16px; display: grid; gap: 5px; }
 .side-identity strong { font-size: 20px; }
-.side-identity span:last-child { color: #a5acb9; font-size: 13px; }
+.side-identity .sample-period { color: #a5acb9; font-size: 13px; }
+.side-identity label { color: #adbce0; font-size: 13px; font-weight: 700; margin-top: 10px; }
+.side-identity select { width: 100%; background: #292d36; color: #fff; border: 1px solid #555b66; border-radius: 8px; padding: 9px 10px; }
 .mini-label { color: #8eb0ff; font-size: 13px; font-weight: 800; }
 .navigation { display: grid; align-content: start; padding: 0 12px; gap: 3px; }
 .navigation button { text-align: left; border: 0; background: transparent; color: #d5d8de; padding: 12px 14px; border-radius: 11px; font-weight: 650; }
