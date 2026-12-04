@@ -207,6 +207,7 @@ const NOTICES = [
 ];
 
 function renderShell() {
+  const previousNavScroll = $('.nav')?.scrollLeft || 0;
   const canManage = canManageClinic();
   const sideNum = canManage
     ? { label: '승인 대기', value: S.pendingCount, unit: '건' }
@@ -269,6 +270,17 @@ function renderShell() {
       render();
     };
   });
+  const currentNav = $('.nav');
+  if (currentNav && currentNav.scrollWidth > currentNav.clientWidth) {
+    currentNav.scrollLeft = previousNavScroll;
+    const active = currentNav.querySelector('.nav-item.active');
+    if (active) {
+      const navRect = currentNav.getBoundingClientRect();
+      const activeRect = active.getBoundingClientRect();
+      if (activeRect.left < navRect.left) currentNav.scrollLeft -= navRect.left - activeRect.left + 12;
+      else if (activeRect.right > navRect.right) currentNav.scrollLeft += activeRect.right - navRect.right + 12;
+    }
+  }
   $('#logoutBtn').onclick = async () => { try { await api('POST', '/api/logout'); } catch {} logoutLocal(); };
   if ($('#fabBtn')) $('#fabBtn').onclick = openAttendanceAction;
   renderNotice();
