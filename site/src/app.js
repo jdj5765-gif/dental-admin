@@ -837,19 +837,59 @@ const PAGES = {
       await api('POST', '/api/holidays', body);
       close(); toast('휴무일을 저장했습니다.'); render();
     });
-    const overrideForm = (row) => modal(row ? '직원별 일정 수정' : '직원별 일정 등록', `
-      <label class="field"><span>직원</span><select name="user_id">${staff.filter((s) => ['manager','staff'].includes(s.role) && (S.me.role === 'owner' || s.role === 'staff')).map((s) => `<option value="${s.id}" ${row?.user_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
-      <label class="field"><span>날짜 (야간 근무는 시작 날짜)</span><input name="work_date" type="date" value="${esc(row?.work_date || todayStr())}" required /></label>
-      <label class="field"><span>근무 여부</span><select name="is_workday"><option value="1" ${row?.is_workday === 0 ? '' : 'selected'}>근무</option><option value="0" ${row?.is_workday === 0 ? 'selected' : ''}>휴무</option></select></label>
-      <div class="row">
-        <label class="field"><span>출근시간</span><input name="work_start" type="time" value="${esc(row?.work_start || S.settings.work_start || '09:00')}" required /></label>
-        <label class="field"><span>퇴근시간</span><input name="work_end" type="time" value="${esc(row?.work_end || S.settings.work_end || '18:00')}" required /></label>
-      </div>
-      <label class="field"><span>메모</span><input name="note" maxlength="200" value="${esc(row?.note || '')}" placeholder="교대 근무 · 휴무 사유" /></label>`,
-    async (body, close) => {
-      await api('POST', '/api/schedule-overrides', body);
-      close(); toast('직원별 일정을 저장했습니다.'); render();
-    });
+    const overrideForm = async (row) => {
+      const eligible = staff.filter((s) => ['manager','staff'].includes(s.role) && (S.me.role === 'owner' || s.role === 'staff'));
+      const initialId = row?.user_id || eligible[0]?.id;
+      const initialDate = row?.work_date || todayStr();
+      const weekday = (date) => new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+      const weekly = async (userId) => (await api('GET', `/api/staff/${userId}/weekly-schedule`)).rows;
+      let base = null;
+      if (!row && initialId) {
+        try { base = (await weekly(initialId)).find((d) => d.weekday === weekday(initialDate)); }
+        catch { /* 수동 입력은 계속 허용합니다. */ }
+      }
+      const isWorkday = row ? row.is_workday !== 0 : base?.is_workday ?? true;
+      modal(row ? '직원별 일정 수정' : '직원별 일정 등록', `
+        <p class="sub-desc">반복 근무시간은 직원 → 요일 근무표에서 등록하세요. 여기서는 특정 날짜만 다를 때 입력합니다. 직원과 날짜를 고르면 기본 근무표를 불러옵니다.</p>
+        <label class="field"><span>직원</span><select name="user_id" id="overrideUser">${eligible.map((s) => `<option value="${s.id}" ${initialId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>날짜 (야간 근무는 시작 날짜)</span><input name="work_date" id="overrideDate" type="date" value="${esc(initialDate)}" required /></label>
+        <label class="field"><span>근무 여부</span><select name="is_workday" id="overrideWorkday"><option value="1" ${isWorkday ? 'selected' : ''}>근무</option><option value="0" ${isWorkday ? '' : 'selected'}>휴무</option></select></label>
+        <div class="row" id="overrideTimes">
+          <label class="field"><span>출근시간</span><input name="work_start" type="time" value="${esc(row?.work_start || base?.work_start || S.settings.work_start || '09:00')}" required /></label>
+          <label class="field"><span>퇴근시간</span><input name="work_end" type="time" value="${esc(row?.work_end || base?.work_end || S.settings.work_end || '18:00')}" required /></label>
+        </div>
+        <label class="field"><span>메모</span><input name="note" maxlength="200" value="${esc(row?.note || '')}" placeholder="교대 근무 · 휴무 사유" /></label>`,
+      async (body, close) => {
+        await api('POST', '/api/schedule-overrides', body);
+        close(); toast('직원별 일정을 저장했습니다.'); render();
+      });
+      const host = $('#modal');
+      const userInput = $('#overrideUser', host), dateInput = $('#overrideDate', host);
+      const workdayInput = $('#overrideWorkday', host), times = $('#overrideTimes', host);
+      const [startInput, endInput] = times.querySelectorAll('input');
+      const toggleTimes = () => {
+        const working = workdayInput.value === '1';
+        times.hidden = !working;
+        for (const input of [startInput, endInput]) { input.disabled = !working; input.required = working; }
+      };
+      let requestId = 0;
+      const applyWeekly = async () => {
+        const current = ++requestId, date = dateInput.value;
+        if (!date || !userInput.value) return;
+        try {
+          const day = (await weekly(userInput.value)).find((d) => d.weekday === weekday(date));
+          if (current !== requestId || !host.querySelector('#overrideUser') || !day) return;
+          workdayInput.value = day.is_workday ? '1' : '0';
+          if (day.work_start) startInput.value = day.work_start;
+          if (day.work_end) endInput.value = day.work_end;
+          toggleTimes();
+        } catch { toast('기본 근무표를 불러오지 못했습니다. 시간을 직접 입력해 주세요.', true); }
+      };
+      userInput.onchange = dateInput.onchange = applyWeekly;
+      workdayInput.onchange = () => { ++requestId; toggleTimes(); };
+      startInput.oninput = endInput.oninput = () => { ++requestId; };
+      toggleTimes();
+    };
     $('#addOverride').onclick = () => overrideForm(null);
     $$('[data-override-edit]').forEach((button) => {
       button.onclick = () => overrideForm(data.overrides.find((o) => o.id === Number(button.dataset.overrideEdit)));

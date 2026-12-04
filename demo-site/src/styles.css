@@ -97,6 +97,7 @@ h1, h2, h3 { letter-spacing: -.035em; }
 .demo-toolbar { justify-content: flex-end; margin-bottom: 16px; }
 .demo-action { border: 1px solid #b6c8f3; background: #eef3ff; color: var(--brand); padding: 8px 12px; border-radius: 9px; font-size: 14px; font-weight: 750; white-space: nowrap; }
 .demo-action:hover { background: #dfe9ff; }
+.demo-action.demo-review { padding: 5px 8px; font-size: 12px; margin-left: 6px; }
 .demo-modal-overlay { position: fixed; z-index: 100; inset: 0; background: #151b2b88; display: grid; place-items: center; padding: 20px; }
 .demo-modal { width: min(100%, 560px); max-height: min(90vh, 850px); overflow: auto; background: #fff; border-radius: 18px; padding: 24px; box-shadow: 0 22px 60px #151b2b44; }
 .demo-close { border: 0; background: transparent; font-size: 28px; line-height: 1; color: var(--muted); }
@@ -105,6 +106,8 @@ h1, h2, h3 { letter-spacing: -.035em; }
 .demo-field input, .demo-field select, .demo-weekday input[type="time"] { width: 100%; border: 1px solid #cbd0da; border-radius: 9px; background: #fff; padding: 9px 11px; }
 .demo-form-help { color: var(--muted); font-size: 14px; }
 .demo-weekday { display: grid; grid-template-columns: 90px 1fr 1fr; align-items: center; gap: 8px; }
+.demo-time-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.demo-time-row[hidden] { display: none; }
 .demo-save-message { padding: 10px 12px; border-radius: 9px; background: #eef3ff; color: var(--brand); font-weight: 750; }
 .demo-submit { background: var(--brand); color: #fff; }
 .card + .card, .grid + .card, .card + .grid { margin-top: 16px; }
@@ -154,6 +157,7 @@ select { border: 1px solid #d4d8e0; border-radius: 9px; background: #fff; paddin
   .two { grid-template-columns: 1fr; }
 }
 @media (max-width: 580px) {
+  .demo-time-row { grid-template-columns: 1fr; }
   .login-card { padding: 28px 22px; }
   .metrics { grid-template-columns: 1fr 1fr; gap: 10px; }
   .metric { padding: 15px; }
