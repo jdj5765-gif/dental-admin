@@ -10,7 +10,7 @@ import {
   revokeScanners, rotateBadge, scanAttendance, upsertAttendance,
 } from './attendance.ts';
 import { cancelRequest, createLeave, createOvertime, decide, listLeave,
-  listOvertime, qualifyRecordedOvertime } from './leave.ts';
+  listOvertime, overtimeSummary, qualifyRecordedOvertime } from './leave.ts';
 import { decideLateReview, listLateReviews } from './late.ts';
 import { cancelCompTime, confirmCompTimePolicy, createCompTime,
   decideCompTime, getCompTime } from './comp_time.ts';
@@ -91,6 +91,7 @@ async function route(req: Request, url: URL) {
     case 'GET /api/leave': return listLeave(user,url.searchParams);
     case 'POST /api/leave': return createLeave(user,input);
     case 'GET /api/overtime': return listOvertime(user,url.searchParams);
+    case 'GET /api/overtime/summary': return overtimeSummary(user);
     case 'POST /api/overtime': return createOvertime(user,input);
     case 'GET /api/comp-time': return getCompTime(user,url.searchParams);
     case 'POST /api/comp-time': return createCompTime(user,input);

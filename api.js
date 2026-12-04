@@ -711,6 +711,12 @@ function listOvertime(user, q) {
     WHERE ${w.join(' AND ')} ORDER BY r.work_date DESC, r.id DESC`).all(...p);
 }
 
+function overtimeSummary(user) {
+  const row = db.prepare(`SELECT COALESCE(SUM(minutes),0) AS approved_minutes
+    FROM overtime_requests WHERE user_id=? AND status IN ('approved','recorded')`).get(user.id);
+  return { approved_minutes: Number(row.approved_minutes) };
+}
+
 function createOvertime(user, b) {
   const uid = b.user_id && isManagerUp(user) ? Number(b.user_id) : user.id;
   const target = db.prepare('SELECT name,role FROM users WHERE id=?').get(uid);
@@ -1275,7 +1281,7 @@ module.exports = {
   listStaff, createStaff, updateStaff, changePassword, getLeaveEntitlement, setLeaveEntitlement,
   registerSignup, listSignupRequests, approveSignup, rejectSignup,
   getBadge, rotateBadge, createScannerSession, scanAttendance, logoutScanner, revokeAllScannerSessions,
-  listLeave, createLeave, listOvertime, createOvertime, decide, cancelRequest,
+  listLeave, createLeave, listOvertime, overtimeSummary, createOvertime, decide, cancelRequest,
   listSchedule, saveHoliday, deleteHoliday, saveScheduleOverride, deleteScheduleOverride,
   getHolidayYear, importHolidayYear, confirmHolidayYear, parseKasiHolidays,
   clinicHours, getWeeklySchedule, setWeeklySchedule,
