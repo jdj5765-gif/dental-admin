@@ -176,6 +176,7 @@ export async function checkOut(actor: User) {
   if (!schedule.is_workday) bad('휴무일에는 출퇴근을 기록할 수 없습니다. 날짜별 근무 예외를 먼저 등록하세요.');
   await requireHolidayYear(date.slice(0,4));
   await sql.begin(async (tx:any)=>{
+    await tx`select id from dental_hr.users where id=${actor.id} for update`;
     const rows=await tx`update dental_hr.attendance set actual_out=${stamp.time},
       actual_out_at=${now.toISOString()} where user_id=${actor.id} and work_date=${date}
         and actual_in is not null and actual_out is null returning id`;
