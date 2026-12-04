@@ -737,6 +737,8 @@ const PAGES = {
               : STATUS_NAME[r.status]}</span></td>
             <td>${esc(r.decider || '-')}</td>
             <td class="num">${actionButtons('overtime', r)}
+              ${S.me.role === 'owner' && r.user_id === S.me.id && r.status === 'recorded'
+                ? `<button class="btn ok sm" data-ot-qualify="${r.id}">일반 연장근로 확인</button>` : ''}
               ${canManageClinic() && ['approved', 'recorded'].includes(r.status)
                 ? `<button class="btn ghost sm" data-ot-edit="${r.id}">기록 수정</button>` : ''}</td>
           </tr>`).join('') || '<tr><td colspan="8" class="empty">내역이 없습니다.</td></tr>'}</tbody>
@@ -766,6 +768,22 @@ const PAGES = {
     if ($('#newBtn')) $('#newBtn').onclick = () => overtimeForm(null);
     $$('[data-ot-edit]').forEach((button) => {
       button.onclick = () => overtimeForm(rows.find((row) => row.id === Number(button.dataset.otEdit)));
+    });
+    $$('[data-ot-qualify]').forEach((button) => {
+      button.onclick = () => {
+        const row = rows.find((item) => item.id === Number(button.dataset.otQualify));
+        if (!row || S.me.role !== 'owner' || row.user_id !== S.me.id || row.status !== 'recorded') return;
+        modal('본인 초과근무 시간 확인', `
+          <p class="sub-desc">대표원장 본인의 QR 초과근무 기록입니다. 실제 일반 주간 연장근로 시간만 입력하세요. 야간·휴일근로는 별도 검토가 필요하며 해당 시간은 0분으로 입력합니다.</p>
+          <label class="field"><span>일반 연장근로 시간 (분, 최대 ${esc(row.minutes)})</span>
+            <input name="qualified_minutes" type="number" min="0" max="${esc(row.minutes)}" step="1" value="${esc(row.qualified_minutes ?? '')}" required /></label>`,
+        async (values, close) => {
+          await api('POST', `/api/overtime/${row.id}/qualify`, {
+            qualified_minutes: Number(values.qualified_minutes),
+          });
+          close(); toast('일반 연장근로 시간을 기록했습니다.'); render();
+        });
+      };
     });
   },
 
