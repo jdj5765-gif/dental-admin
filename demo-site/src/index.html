@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#17181c" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+  <title>닥터배치과 인사관리 데모</title>
+  <link rel="icon" href="./logo.png" type="image/png" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div id="login" class="login-page">
+    <form id="login-form" class="login-card">
+      <div class="demo-pill">읽기 전용 데모</div>
+      <img class="login-logo" src="./logo.png" alt="닥터배치과 로고" />
+      <h1>닥터배치과 인사관리</h1>
+      <p class="login-sub">가짜 직원 정보로 화면을 둘러보세요.</p>
+      <label for="username">데모 아이디</label>
+      <input id="username" name="username" autocomplete="username" required />
+      <label for="password">데모 비밀번호</label>
+      <input id="password" name="password" type="password" autocomplete="off" required />
+      <p id="login-error" class="login-error" role="alert" hidden></p>
+      <button class="primary full" type="submit">데모 화면 보기</button>
+      <div class="login-hint"><strong>아이디 demo_view · 비밀번호 demo1234</strong><br />이 계정은 가짜 데이터 미리보기 전용입니다.</div>
+    </form>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <aside class="side">
+      <div class="brand"><span class="brand-mark"><img src="./logo.png" alt="" /></span><div><strong>닥터배치과</strong><small>인사관리 데모</small></div></div>
+      <div class="side-identity"><span class="mini-label">화면 미리보기</span><strong>대표원장 화면</strong><span>2026년 12월 예시</span></div>
+      <nav id="navigation" class="navigation" aria-label="데모 메뉴">
+        <button type="button" data-view="dashboard" class="active">대시보드</button>
+        <span class="nav-group">인사관리</span>
+        <button type="button" data-view="staff">직원</button>
+        <button type="button" data-view="leave">연차</button>
+        <button type="button" data-view="overtime">초과근무</button>
+        <button type="button" data-view="attendance">출퇴근 · 지각</button>
+        <span class="nav-group">운영 설정</span>
+        <button type="button" data-view="schedule">근무표 · 휴진일</button>
+      </nav>
+      <div class="side-bottom"><span>demo_view · 읽기 전용</span><button id="logout" type="button">데모 나가기</button></div>
+    </aside>
+    <main class="main">
+      <div class="topline"><span>인사관리</span><span class="role-chip">대표원장 화면 미리보기</span></div>
+      <div class="notice"><strong>DEMO</strong><span>화면의 직원·연차·근태 정보는 모두 가짜 예시입니다. 변경이나 실제 출퇴근은 저장되지 않습니다.</span></div>
+      <div id="content" aria-live="polite"></div>
+    </main>
+  </div>
+</body>
+</html>
