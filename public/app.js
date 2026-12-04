@@ -784,10 +784,10 @@ const PAGES = {
     view.innerHTML = `
       ${monthToolbar(!isDemoViewer() && data.enabled ? '<button class="btn" id="newCompBtn">조기퇴근 신청</button>' : '')}
       <div class="grid g4">
-        ${tile('확정 보상휴가', signedDuration(balance.earned_minutes))}
-        ${tile('사용 완료', signedDuration(balance.used_minutes))}
-        ${tile('신청·승인 예약', signedDuration(balance.reserved_minutes))}
-        ${tile('신청 가능', signedDuration(balance.available_minutes), '', Number(balance.available_minutes || 0) < 0 ? '<div class="d down">초과 사용 확인 필요</div>' : '')}
+        ${tile('내 확정 보상휴가', signedDuration(balance.earned_minutes))}
+        ${tile('내 사용 완료', signedDuration(balance.used_minutes))}
+        ${tile('내 신청·승인 예약', signedDuration(balance.reserved_minutes))}
+        ${tile('내 신청 가능', signedDuration(balance.available_minutes), '', Number(balance.available_minutes || 0) < 0 ? '<div class="d down">초과 사용 확인 필요</div>' : '')}
       </div>
       <div class="card note">
         <b>보상휴가 운영 기준</b><br />초과근무수당 대신 휴가를 주려면 근로자대표와 서면 합의가 필요합니다. 일반 연장근로 1시간은 휴가 1시간 30분으로 계산합니다. 실제 출퇴근 기록 중 최종 승인 시 일반 연장근로로 확인된 시간만 잔액에 반영됩니다. 야간·휴일근로는 별도 검토가 필요합니다.
