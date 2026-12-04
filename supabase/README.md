@@ -11,16 +11,9 @@ npx --yes deno test --quiet --allow-read --config supabase/functions/dental-admi
 
 ## 최초 대표원장 계정
 
-빈 DB에서 마이그레이션을 적용한 뒤, `node scripts/bootstrap-owner.mjs`를 로컬에서 실행합니다. 출력되는 임시 비밀번호는 안전한 곳에 보관하고 소스·로그·채팅·SQL 기록에 남기지 않습니다. 출력의 `salt`, `hash`, `iterations`, `hireDate`만 아래 SQL에 채웁니다.
+권장 절차는 대표원장 본인이 HTTPS 사이트에서 먼저 회원가입하는 것입니다. 신청은 `dental_hr.signup_requests`에 승인 대기로 저장됩니다. 운영 담당자가 사용자에게 신청 아이디를 별도로 확인하고 정확한 신청 행을 잠근 뒤, 기존 대표원장 계정이 없음을 확인하면서 같은 비밀번호 해시를 `dental_hr.users`의 `owner` 계정으로 옮깁니다. 처리 후 신청 행을 삭제하고 변경 이력을 남깁니다. 사용자 비밀번호를 전달받거나 채팅·SQL 기록에 남길 필요가 없습니다. 계정이 만들어지면 다른 직원은 대표원장 또는 실장의 승인을 받습니다.
 
-```sql
-insert into dental_hr.users
-  (username,name,role,hire_date,pw_salt,pw_hash,pw_iterations,must_change_password)
-values
-  ('wonjang','대표원장','owner',:hire_date,:salt,:hash,:iterations,true);
-```
-
-첫 로그인은 비밀번호 변경 API만 사용할 수 있습니다. 변경 즉시 기존 세션이 폐기되므로 새 비밀번호로 다시 로그인합니다. 직원은 셀프 회원가입 후 대표원장 또는 실장이 승인합니다.
+`scripts/bootstrap-owner.mjs`는 임시 계정이 꼭 필요한 경우의 예비 도구입니다. 출력되는 임시 비밀번호는 소스·로그·채팅·SQL 기록에 남기지 않아야 합니다. 이 도구로 만든 계정은 `must_change_password=true`로 넣고 첫 로그인에서 즉시 비밀번호를 바꿉니다.
 
 ## 운영 준비
 

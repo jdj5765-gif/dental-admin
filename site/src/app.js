@@ -2,10 +2,10 @@
 
 /* ============================== 공통 유틸 ============================== */
 
-const koreaDate = () => {
+const koreaDate = (date = new Date()) => {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  }).formatToParts(date).map(({ type, value }) => [type, value]));
   return `${p.year}-${p.month}-${p.day}`;
 };
 const S = {
@@ -32,9 +32,9 @@ const todayStr = koreaDate;
 
 const ROLE_NAME = { owner: '대표원장', director: '원장', manager: '실장', staff: '직원' };
 const canManageClinic = () => S.me && (S.me.role === 'owner' || S.me.role === 'manager');
-const canViewClinic = () => S.me && S.me.role !== 'staff';
+const canViewClinic = () => S.me && (S.me.role === 'owner' || S.me.role === 'manager');
 const isDemoViewer = () => S.me && S.me.username === 'demo_view';
-const STATUS_NAME = { pending: '대기', approved: '승인', rejected: '반려', canceled: '취소' };
+const STATUS_NAME = { pending: '대기', approved: '승인', rejected: '반려', canceled: '취소', recorded: '확인 불필요 · 기록' };
 const LEAVE_TYPE = { annual: '연차', half_am: '오전 반차', half_pm: '오후 반차', hourly: '시간차' };
 const WORK_STATUS = { active: '재직', leave: '휴직', resigned: '퇴사' };
 const CHANNELS = [['ch_naver', '네이버'], ['ch_referral', '소개'], ['ch_sign', '간판'], ['ch_ad', '광고'], ['ch_etc', '기타']];
@@ -151,6 +151,27 @@ function renderSignup() {
   };
 }
 
+function renderRequiredPasswordChange() {
+  $('#root').innerHTML = `<div class="login-wrap"><form class="login-card" id="requiredPasswordForm">
+    <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
+    <h1>첫 비밀번호 변경</h1>
+    <p class="sub">초기 비밀번호를 본인만 아는 새 비밀번호로 변경해야 관리 화면을 사용할 수 있습니다.</p>
+    <label class="field"><span>새 비밀번호 (12자 이상)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required /></label>
+    <label class="field"><span>새 비밀번호 확인</span><input name="confirm" type="password" autocomplete="new-password" minlength="12" required /></label>
+    <button class="btn" type="submit" style="width:100%">변경하고 다시 로그인</button>
+  </form></div>`;
+  $('#requiredPasswordForm').onsubmit = async (event) => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    if (values.password !== values.confirm) return toast('비밀번호 확인이 일치하지 않습니다.', true);
+    try {
+      await api('POST', `/api/staff/${S.me.id}/password`, { password: values.password });
+      logoutLocal();
+      renderLogin('비밀번호를 변경했습니다. 새 비밀번호로 로그인해 주세요.');
+    } catch (error) { toast(error.message, true); }
+  };
+}
+
 /* ================================ 셸/메뉴 ================================ */
 
 const svg = (d, extra = '') => `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${d}${extra}</svg>`;
@@ -167,7 +188,7 @@ const ICON = {
 
 const MENU = [
   { id: 'dashboard', label: '대시보드', icon: 'grid' },
-  { label: '인사관리', icon: 'users', children: [['staff', '직원'], ['leave', '연차'], ['overtime', '초과근무'], ['attendance', '지각 · 출퇴근']] },
+  { label: '인사관리', icon: 'users', children: [['staff', '직원'], ['schedule', '근무 일정 · 휴무일'], ['leave', '연차'], ['overtime', '초과근무'], ['attendance', '지각 · 출퇴근']] },
   { label: '설정', icon: 'gear', managerOnly: true, children: [['settings', '근무 · 연차 · 권한'], ['audit', '변경 이력']] },
   { label: '급여관리', icon: 'card', disabled: true },
 ];
@@ -344,7 +365,7 @@ function bindMonth() {
 const PAGES = {
   async dashboard(view) {
     const d = await api('GET', `/api/dashboard?month=${S.month}`);
-    S.pendingCount = d.pending.leave.length + d.pending.overtime.length;
+    S.pendingCount = d.pending.leave.length + d.pending.overtime.length + (d.pending.late?.length || 0);
     setTitle('대시보드', `${S.month} 기준 · 오늘 ${d.today}`);
 
     const a = d.myToday;
@@ -359,12 +380,13 @@ const PAGES = {
           ? `${LEAVE_TYPE[r.type]} · ${r.start_date}${r.end_date !== r.start_date ? ` ~ ${r.end_date}` : ''} (${r.days}일)`
           : `${r.work_date} · ${r.start_time}~${r.end_time} (${hm(r.minutes)})`}</td>
         <td>${esc(r.reason || '-')}</td>
-        <td class="num">${d.canApprove ? `
-          <button class="btn ok sm" data-dec="approved" data-kind="${kind}" data-id="${r.id}">승인</button>
-          <button class="btn bad sm" data-dec="rejected" data-kind="${kind}" data-id="${r.id}">반려</button>`
-      : '<span class="tag pending">승인 대기</span>'}</td>
+        <td class="num">${actionButtons(kind, r)}</td>
       </tr>`;
-    const pendingRows = [...d.pending.leave.map((r) => pendRow('leave', r)), ...d.pending.overtime.map((r) => pendRow('overtime', r))].join('');
+    const pendingRows = [...d.pending.leave.map((r) => pendRow('leave', r)),
+      ...d.pending.overtime.map((r) => pendRow('overtime', r)),
+      ...(d.pending.late || []).map((r) => `<tr><td><b>${esc(r.name)}</b></td><td>지각</td>
+        <td>${esc(r.work_date)} · ${r.late_minutes}분</td><td>-</td>
+        <td class="num">${lateReviewButtons(r)}</td></tr>`)].join('');
 
     view.innerHTML = `
       ${monthToolbar()}
@@ -378,7 +400,7 @@ const PAGES = {
             <div class="t">초과근무 합계</div>
             <div class="big"><b>${Math.floor(d.overtime.minutes / 60)}</b>시간 <b>${d.overtime.minutes % 60}</b>분</div>
             <div class="track"><i class="yellow" style="width:${pct(d.overtime.minutes, maxOt * Math.max(1, d.overtime.byUser.length))}%"></i></div>
-            <div class="foot">승인 <b>${d.overtime.count}건</b> 기준</div>
+            <div class="foot">확정·기록 <b>${d.overtime.count}건</b> 기준</div>
           </div>
           <div class="subcard">
             <div class="t">지각 발생</div>
@@ -397,8 +419,8 @@ const PAGES = {
 
       <div class="card">
         <div class="head"><h3>승인 대기</h3><div class="spacer"></div>
-          <span class="tag pending">연차 ${d.pending.leave.length}건 · 초과근무 ${d.pending.overtime.length}건</span></div>
-        <p class="sub-desc">${d.canApprove ? '신청 내용을 확인하고 바로 승인하거나 반려할 수 있습니다.' : '승인권자 처리 대기 중인 신청입니다.'}</p>
+          <span class="tag pending">연차 ${d.pending.leave.length}건 · 초과근무 ${d.pending.overtime.length}건 · 지각 ${d.pending.late?.length || 0}건</span></div>
+        <p class="sub-desc">초과근무는 실장 확인 후 대표원장이 최종 처리합니다. 연차는 설정된 승인권자가 처리합니다.</p>
         <div class="table-wrap"><table>
           <thead><tr><th>직원</th><th>구분</th><th>내용</th><th>사유</th><th class="num">처리</th></tr></thead>
           <tbody>${pendingRows || '<tr><td colspan="5" class="empty">승인 대기 중인 항목이 없습니다.</td></tr>'}</tbody>
@@ -409,7 +431,7 @@ const PAGES = {
         ${tile('관리 인원', d.leaves.length, '명')}
         ${tile('연차 승인 대기', d.pending.leave.length, '건')}
         ${tile('초과근무 승인 대기', d.pending.overtime.length, '건')}
-        ${tile('지각 발생', d.late.count, '회')}
+        ${tile('지각 확인 대기', d.pending.late?.length || 0, '건')}
       </div>
 
       <div class="card">
@@ -439,6 +461,7 @@ const PAGES = {
       </div>`;
 
     bindMonth();
+    bindLateReview();
     bindDecide();
     if ($('#ciBtn')) $('#ciBtn').onclick = openAttendanceAction;
   },
@@ -481,11 +504,11 @@ const PAGES = {
         <div class="head"><h3>직원 목록</h3><div class="spacer"></div>
           <span style="color:#8a9099;font-size:13px">재직 · 휴직 · 퇴사 전체 ${rows.length}명</span>
           ${canManage ? '<a class="btn ghost" href="/scanner" target="_blank" rel="noopener">출퇴근 스캔 화면</a><button class="btn bad" id="revokeScanners" type="button">모든 스캔 기기 연결 해제</button><button class="btn yellow" id="addBtn" style="width:auto">＋ 직원 등록</button>' : ''}</div>
-        <p class="sub-desc">이름 · 직책 · 입사일 · 근무 상태와 기본 근무시간을 관리합니다. 등록하면 바로 로그인 계정이 만들어집니다.</p>
+        <p class="sub-desc">직원별 요일 근무표를 등록해야 출퇴근 QR을 사용할 수 있습니다. 치과 운영시간은 참고용이며 직원 근무시간으로 자동 적용되지 않습니다.</p>
         <div class="table-wrap"><table>
         <thead><tr>
           <th>이름</th><th>아이디</th><th>권한</th><th>직책</th><th>입사일</th><th>근속</th><th>상태</th>
-          <th>근무시간</th><th>근무요일</th><th class="num">연차(잔여/총)</th><th class="num">관리</th>
+          <th>요일 근무표</th><th class="num">연차(잔여/총)</th><th class="num">관리</th>
         </tr></thead>
         <tbody>${rows.map((u) => `<tr${u.status === 'resigned' ? ' style="opacity:.5"' : ''}>
           <td><b>${esc(u.name)}</b></td>
@@ -495,15 +518,16 @@ const PAGES = {
           <td>${u.hire_date}</td>
           <td>${tenure(u.hire_date)}</td>
           <td>${u.status === 'active' ? '재직' : `<span class="tag canceled">${WORK_STATUS[u.status]}</span>`}</td>
-          <td>${u.work_start}~${u.work_end}</td>
-          <td>${weekdayLabel(u.work_days)}</td>
-          <td class="num">${u.leave.remain} / ${u.leave.total}일</td>
+          <td>${u.schedule_configured ? '<span class="tag approved">설정 완료</span>' : '<span class="tag canceled">설정 필요 · QR 대기</span>'}</td>
+          <td class="num">${u.leave.confirmed ? `${u.leave.remain} / ${u.leave.total}일` : '<span class="tag canceled">올해 지급 확인 필요</span>'}</td>
           <td class="num">
             ${!isDemoViewer() && u.status === 'active' && (canManage || u.id === S.me.id) ? `<button class="btn ghost sm" data-badge="${u.id}">출퇴근 QR</button>` : ''}
             ${canEdit(u) ? `<button class="btn ghost sm" data-edit="${u.id}">수정</button>` : ''}
+            ${canEdit(u) ? `<button class="btn ghost sm" data-weekly="${u.id}">요일 근무표</button>` : ''}
+            ${canEdit(u) ? `<button class="btn ghost sm" data-entitlement="${u.id}">연차 지급</button>` : ''}
             ${canReset(u) ? `<button class="btn ghost sm" data-pw="${u.id}">비밀번호</button>` : ''}
             ${canEdit(u) && u.status === 'active' && u.id !== S.me.id ? `<button class="btn ghost sm" data-quit="${u.id}" data-name="${esc(u.name)}">퇴사</button>` : ''}
-          </td></tr>`).join('') || '<tr><td colspan="11" class="empty">등록된 직원이 없습니다. 오른쪽 위 ＋ 직원 등록 버튼을 눌러 추가하세요.</td></tr>'}</tbody>
+          </td></tr>`).join('') || '<tr><td colspan="10" class="empty">등록된 직원이 없습니다. 오른쪽 위 ＋ 직원 등록 버튼을 눌러 추가하세요.</td></tr>'}</tbody>
       </table></div></div>
       <div class="card note">
         급여 정보는 1차 버전에 포함하지 않았습니다. 다만 <b>권한 구조는 미리 분리</b>되어 있어,
@@ -519,7 +543,8 @@ const PAGES = {
         modal(`${request.name} 가입 승인`, `
           <p class="signup-approval-note">아이디 <b>${esc(request.username)}</b>의 실제 입사일을 확인한 뒤 승인해 주세요.</p>
           <label class="field"><span>입사일</span><input name="hire_date" type="date" value="${todayStr()}" required /></label>
-          <label class="field"><span>직책 (선택)</span><input name="position" maxlength="50" placeholder="예: 치위생사" /></label>`,
+          <label class="field"><span>직책 (선택)</span><input name="position" maxlength="50" placeholder="예: 치위생사" /></label>
+          <label class="field"><span>올해 지급 연차 (일)</span><input name="annual_total" type="number" min="0" max="365" step="0.01" value="${esc(S.settings.annual_default || 15)}" required /></label>`,
         async (data, close) => {
           const created = await api('POST', `/api/signup-requests/${request.id}/approve`, data);
           close();
@@ -564,10 +589,20 @@ const PAGES = {
       });
     });
     $$('[data-edit]').forEach((b) => { b.onclick = () => staffForm(rows.find((r) => r.id === Number(b.dataset.edit))); });
+    $$('[data-weekly]').forEach((b) => { b.onclick = () => weeklyScheduleForm(rows.find((r) => r.id === Number(b.dataset.weekly))); });
+    $$('[data-entitlement]').forEach((b) => {
+      b.onclick = () => entitlementForm(rows.find((r) => r.id === Number(b.dataset.entitlement)));
+    });
     $$('[data-pw]').forEach((b) => {
       b.onclick = () => modal('비밀번호 변경',
         '<label class="field"><span>새 비밀번호 (8자 이상)</span><input name="password" type="password" required minlength="8" /></label>',
-        async (data, close) => { await api('POST', `/api/staff/${b.dataset.pw}/password`, data); close(); toast('비밀번호를 변경했습니다.'); });
+        async (data, close) => {
+          await api('POST', `/api/staff/${b.dataset.pw}/password`, data);
+          close();
+          const own = Number(b.dataset.pw) === S.me.id;
+          if (own) logoutLocal();
+          toast(own ? '비밀번호를 변경했습니다. 다시 로그인해 주세요.' : '비밀번호를 변경하고 기존 로그인·스캔 기기 연결을 해제했습니다.');
+        });
     });
   },
 
@@ -576,15 +611,15 @@ const PAGES = {
     setTitle('연차', '발생 · 사용 · 잔여 연차와 신청/승인 내역입니다. 반차는 0.5일, 시간차는 시간 단위로 차감됩니다.');
     const [rows, staff] = await Promise.all([
       api('GET', `/api/leave?month=${S.month}`),
-      api('GET', '/api/staff'),
+      api('GET', `/api/staff?year=${S.month.slice(0, 4)}`),
     ]);
     const my = staff.find((s) => s.id === S.me.id);
     view.innerHTML = `
       ${monthToolbar(isDemoViewer() ? '' : '<button class="btn" id="newBtn">연차 신청</button>')}
       ${my ? `<div class="grid g4">
-        ${tile(`${esc(my.name)} 발생 연차`, my.leave.total, '일')}
+        ${tile(`${S.month.slice(0, 4)}년 ${esc(my.name)} 지급 연차`, my.leave.confirmed ? my.leave.total : '미확인', my.leave.confirmed ? '일' : '')}
         ${tile('사용 연차', my.leave.used, '일')}
-        ${tile('잔여 연차', my.leave.remain, '일', '<div class="d up">사용 가능</div>')}
+        ${tile('잔여 연차', my.leave.confirmed ? my.leave.remain : '-', my.leave.confirmed ? '일' : '', my.leave.confirmed ? '<div class="d up">사용 가능</div>' : '<div class="d down">관리자 확인 필요</div>')}
         ${tile('승인 대기', my.leave.pending, '일', my.leave.pending ? '<div class="d down">처리 대기 중</div>' : '')}
       </div>` : ''}
       <div class="card">
@@ -635,20 +670,20 @@ const PAGES = {
       api('GET', `/api/overtime?month=${S.month}`),
       api('GET', '/api/staff'),
     ]);
-    const approved = rows.filter((r) => r.status === 'approved');
+    const approved = rows.filter((r) => r.status === 'approved' || r.status === 'recorded');
     const byUser = {};
     approved.forEach((r) => { byUser[r.name] = (byUser[r.name] || 0) + r.minutes; });
 
     view.innerHTML = `
       ${monthToolbar(isDemoViewer() ? '' : '<button class="btn" id="newBtn">초과근무 신청</button>')}
       <div class="grid g3">
-        ${tile('승인 합계', `${Math.floor(approved.reduce((a, r) => a + r.minutes, 0) / 60)}`, `시간 ${approved.reduce((a, r) => a + r.minutes, 0) % 60}분`)}
-        ${tile('승인 건수', approved.length, '건')}
+        ${tile('확정·기록 합계', `${Math.floor(approved.reduce((a, r) => a + r.minutes, 0) / 60)}`, `시간 ${approved.reduce((a, r) => a + r.minutes, 0) % 60}분`)}
+        ${tile('확정·기록 건수', approved.length, '건')}
         ${tile('대기 건수', rows.filter((r) => r.status === 'pending').length, '건')}
       </div>
       <div class="card">
-        <div class="head"><h3>직원별 월 합계</h3><div class="spacer"></div><span style="color:#8a9099;font-size:13px">승인 기준</span></div>
-        <p class="sub-desc">${S.month} 승인된 초과근무만 집계합니다.</p>
+        <div class="head"><h3>직원별 월 합계</h3><div class="spacer"></div><span style="color:#8a9099;font-size:13px">확정·기록 기준</span></div>
+        <p class="sub-desc">${S.month} 대표원장이 확정했거나 확인이 필요 없는 기록만 집계합니다.</p>
         ${Object.entries(byUser).map(([n, m]) => `<div class="bar-row"><span>${esc(n)}</span>
           <span class="track"><i class="yellow" style="width:${Math.min(100, (m / Math.max(60, ...Object.values(byUser))) * 100)}%"></i></span>
           <span>${hm(m)}</span></div>`).join('') || '<div class="empty">승인된 초과근무가 없습니다.</div>'}
@@ -660,40 +695,161 @@ const PAGES = {
           <tbody>${rows.map((r) => `<tr>
             <td>${esc(r.name)}</td><td>${r.work_date}</td><td>${r.start_time} ~ ${r.end_time}</td>
             <td class="num">${hm(r.minutes)}</td><td>${esc(r.reason || '-')}</td>
-            <td><span class="tag ${r.status}">${STATUS_NAME[r.status]}</span></td>
+            <td><span class="tag ${r.status}">${r.status === 'pending'
+              ? r.approval_path === 'owner_only' ? '대표원장 확인 대기' : r.manager_confirmed_by ? '대표원장 최종 대기' : '실장 확인 대기'
+              : STATUS_NAME[r.status]}</span></td>
             <td>${esc(r.decider || '-')}</td>
-            <td class="num">${actionButtons('overtime', r)}</td>
+            <td class="num">${actionButtons('overtime', r)}
+              ${canManageClinic() && ['approved', 'recorded'].includes(r.status)
+                ? `<button class="btn ghost sm" data-ot-edit="${r.id}">기록 수정</button>` : ''}</td>
           </tr>`).join('') || '<tr><td colspan="8" class="empty">내역이 없습니다.</td></tr>'}</tbody>
         </table></div>
       </div>`;
     bindMonth();
     bindDecide();
-    if ($('#newBtn')) $('#newBtn').onclick = () => modal('초과근무 신청', `
-      ${canManageClinic() ? `<label class="field"><span>직원</span><select name="user_id">${staff.map((s) => `<option value="${s.id}" ${s.id === S.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
-      <label class="field"><span>날짜</span><input name="work_date" type="date" value="${todayStr()}" required /></label>
+    const overtimeForm = (row) => modal(row ? '초과근무 기록 수정' : '초과근무 신청', `
+      ${row ? `<p class="sub-desc">확정된 기록을 수정하면 기존 승인이 초기화되고 새 승인 절차가 시작됩니다.</p>
+        <label class="field"><span>직원</span><input value="${esc(row.name)}" readonly /></label>
+        <input type="hidden" name="user_id" value="${row.user_id}" />`
+        : canManageClinic() ? `<label class="field"><span>직원</span><select name="user_id">${staff.map((s) => `<option value="${s.id}" ${s.id === S.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+      <label class="field"><span>날짜</span><input name="work_date" type="date" value="${esc(row?.work_date || todayStr())}" required ${row ? 'readonly' : ''} /></label>
       <div class="row">
-        <label class="field"><span>시작</span><input name="start_time" type="time" value="18:00" required /></label>
-        <label class="field"><span>종료</span><input name="end_time" type="time" value="20:00" required /></label>
+        <label class="field"><span>시작</span><input name="start_time" type="time" value="${esc(row?.start_time || '18:00')}" required /></label>
+        <label class="field"><span>종료</span><input name="end_time" type="time" value="${esc(row?.end_time || '20:00')}" required /></label>
       </div>
-      <label class="field"><span>사유</span><input name="reason" placeholder="예: 임플란트 수술 보조" /></label>`,
-      async (data, close) => { const r = await api('POST', '/api/overtime', data); close(); toast(`신청 완료 (${hm(r.minutes)})`); render(); });
+      <label class="field"><span>사유</span><input name="reason" value="${esc(row?.reason || '')}" placeholder="예: 임플란트 수술 보조" /></label>`,
+    async (data, close) => {
+      if (row) {
+        if (!confirm('기존 초과근무 확정을 취소하고 수정 기록으로 다시 승인받을까요?')) return;
+        data.confirm_correction = true;
+      }
+      const result = await api('POST', '/api/overtime', data);
+      close(); toast(`${row ? '수정' : '신청'} 완료 (${hm(result.minutes)})`); render();
+    });
+    if ($('#newBtn')) $('#newBtn').onclick = () => overtimeForm(null);
+    $$('[data-ot-edit]').forEach((button) => {
+      button.onclick = () => overtimeForm(rows.find((row) => row.id === Number(button.dataset.otEdit)));
+    });
+  },
+
+  /* -------------------------- 근무 일정 · 휴무일 -------------------------- */
+  async schedule(view) {
+    setTitle('근무 일정 · 휴무일', '직원별 요일 근무표와 날짜별 예외, 치과 휴무일을 확인합니다.');
+    const [data, staff, clinicHours] = await Promise.all([
+      api('GET', `/api/schedule?month=${S.month}`),
+      api('GET', '/api/staff'),
+      api('GET', '/api/clinic-hours'),
+    ]);
+    const canManage = canManageClinic();
+    view.innerHTML = `
+      ${monthToolbar(canManage ? '<button class="btn" id="addHoliday">휴무일 등록</button><button class="btn yellow" id="addOverride">직원별 일정 등록</button>' : '')}
+      <div class="card note">
+        <b>${esc(S.month.slice(0, 4))}년 공휴일 ${data.holiday_year?.reviewed_at ? '확인 완료' : '확인 필요'}</b> ·
+        ${data.holiday_year?.fetched_at ? `한국천문연구원 자료 ${esc(data.holiday_year.fetched_at.slice(0, 10))} 가져옴 · ${data.holiday_year.import_count}일` : '자동 자료를 아직 가져오지 않았습니다.'}
+        ${data.holiday_year?.provisional ? ' · 잠정 자료이므로 변경 가능성을 확인하세요.' : ''}
+        ${canManage ? `<div style="margin-top:10px"><button class="btn ghost sm" id="importHolidays" ${data.holiday_year?.reviewed_by ? 'disabled' : ''}>한국 공휴일 가져오기</button>
+          <button class="btn ok sm" id="confirmHolidays" ${data.holiday_year?.reviewed_at ? 'disabled' : ''}>올해 공휴일 확인</button></div>` : ''}
+      </div>
+      <div class="card note">근무일 판정 순서: <b>직원별 날짜 일정 → 치과 휴무일 → 직원별 요일 근무표</b>. 직원 목록에서 요일별 실제 근무시간을 먼저 등록하세요. 휴무일에도 근무하는 직원은 날짜별 근무로 지정합니다. 야간 근무는 시작 날짜로 기록합니다.</div>
+      <div class="card">
+        <div class="head"><h3>치과 운영시간 · 참고용</h3></div>
+        <p class="sub-desc">직원 개인 근무표로 자동 적용되지 않습니다. 평일 점심시간은 13:00~14:30입니다.</p>
+        <div class="table-wrap"><table><thead><tr><th>요일</th><th>운영시간</th></tr></thead>
+          <tbody>${clinicHours.map((h) => `<tr><td>${WEEKDAYS.find(([day]) => day === h.weekday)?.[1]}요일</td><td>${h.is_open ? `${esc(h.open_time)}~${esc(h.close_time)}` : '휴무'}</td></tr>`).join('')}</tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="head"><h3>치과 휴무일</h3><span class="spacer"></span><span>${data.month}</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>날짜</th><th>이름</th><th>출처</th><th>메모</th><th>변경자</th>${canManage ? '<th class="num">관리</th>' : ''}</tr></thead>
+          <tbody>${data.holidays.map((h) => `<tr><td>${esc(h.work_date)}</td><td>${esc(h.name)}</td><td>${h.source === 'kasi' ? '한국천문연구원' : '직접 등록'}</td><td>${esc(h.note || '-')}</td><td>${esc(h.editor || '-')}</td>
+            ${canManage ? `<td class="num"><button class="btn ghost sm" data-holiday-delete="${esc(h.work_date)}">삭제</button></td>` : ''}</tr>`).join('') || `<tr><td colspan="${canManage ? 6 : 5}" class="empty">등록된 휴무일이 없습니다.</td></tr>`}</tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="head"><h3>직원별 날짜 일정</h3></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>날짜</th><th>직원</th><th>근무</th><th>시간</th><th>메모</th>${canManage ? '<th class="num">관리</th>' : ''}</tr></thead>
+          <tbody>${data.overrides.map((o) => `<tr><td>${esc(o.work_date)}</td><td>${esc(o.name)}</td>
+            <td>${o.is_workday ? '근무' : '휴무'}</td><td>${o.is_workday ? `${esc(o.work_start)} ~ ${esc(o.work_end)}${o.work_end <= o.work_start ? ' (다음 날 종료)' : ''}` : '-'}</td>
+            <td>${esc(o.note || '-')}</td>${canManage && (S.me.role === 'owner' || staff.find((s) => s.id === o.user_id)?.role === 'staff')
+              ? `<td class="num"><button class="btn ghost sm" data-override-edit="${o.id}">수정</button> <button class="btn ghost sm" data-override-delete="${o.id}">삭제</button></td>` : canManage ? '<td></td>' : ''}</tr>`).join('') || `<tr><td colspan="${canManage ? 6 : 5}" class="empty">등록된 날짜별 일정이 없습니다.</td></tr>`}</tbody>
+        </table></div>
+      </div>`;
+    bindMonth();
+    if (!canManage) return;
+    $('#importHolidays').onclick = async () => {
+      const year = S.month.slice(0, 4);
+      try {
+        const result = await api('POST', `/api/holiday-years/${year}/import`);
+        toast(`${year}년 공휴일 ${result.imported}일을 가져왔습니다. 목록 확인 후 연간 확인을 눌러 주세요.`);
+        render();
+      } catch (error) { toast(error.message, true); }
+    };
+    $('#confirmHolidays').onclick = async () => {
+      const year = S.month.slice(0, 4);
+      if (!confirm(`${year}년 공휴일 목록을 검토하고 확인했나요?`)) return;
+      try { await api('POST', `/api/holiday-years/${year}/confirm`); toast('올해 공휴일을 확인했습니다.'); render(); }
+      catch (error) { toast(error.message, true); }
+    };
+    $('#addHoliday').onclick = () => modal('치과 휴무일 등록', `
+      <label class="field"><span>날짜</span><input name="work_date" type="date" value="${todayStr()}" required /></label>
+      <label class="field"><span>이름</span><input name="name" maxlength="80" placeholder="예: 공휴일 · 정기 휴무" required /></label>
+      <label class="field"><span>메모 (선택)</span><input name="note" maxlength="200" /></label>`,
+    async (body, close) => {
+      await api('POST', '/api/holidays', body);
+      close(); toast('휴무일을 저장했습니다.'); render();
+    });
+    const overrideForm = (row) => modal(row ? '직원별 일정 수정' : '직원별 일정 등록', `
+      <label class="field"><span>직원</span><select name="user_id">${staff.filter((s) => S.me.role === 'owner' || s.role === 'staff').map((s) => `<option value="${s.id}" ${row?.user_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>날짜 (야간 근무는 시작 날짜)</span><input name="work_date" type="date" value="${esc(row?.work_date || todayStr())}" required /></label>
+      <label class="field"><span>근무 여부</span><select name="is_workday"><option value="1" ${row?.is_workday === 0 ? '' : 'selected'}>근무</option><option value="0" ${row?.is_workday === 0 ? 'selected' : ''}>휴무</option></select></label>
+      <div class="row">
+        <label class="field"><span>출근시간</span><input name="work_start" type="time" value="${esc(row?.work_start || S.settings.work_start || '09:00')}" required /></label>
+        <label class="field"><span>퇴근시간</span><input name="work_end" type="time" value="${esc(row?.work_end || S.settings.work_end || '18:00')}" required /></label>
+      </div>
+      <label class="field"><span>메모</span><input name="note" maxlength="200" value="${esc(row?.note || '')}" placeholder="교대 근무 · 휴무 사유" /></label>`,
+    async (body, close) => {
+      await api('POST', '/api/schedule-overrides', body);
+      close(); toast('직원별 일정을 저장했습니다.'); render();
+    });
+    $('#addOverride').onclick = () => overrideForm(null);
+    $$('[data-override-edit]').forEach((button) => {
+      button.onclick = () => overrideForm(data.overrides.find((o) => o.id === Number(button.dataset.overrideEdit)));
+    });
+    $$('[data-holiday-delete]').forEach((button) => {
+      button.onclick = async () => {
+        if (!confirm(`${button.dataset.holidayDelete} 휴무일을 삭제할까요?`)) return;
+        try { await api('DELETE', `/api/holidays/${button.dataset.holidayDelete}`); toast('휴무일을 삭제했습니다.'); render(); }
+        catch (error) { toast(error.message, true); }
+      };
+    });
+    $$('[data-override-delete]').forEach((button) => {
+      button.onclick = async () => {
+        if (!confirm('직원별 날짜 일정을 삭제할까요?')) return;
+        try { await api('DELETE', `/api/schedule-overrides/${button.dataset.overrideDelete}`); toast('일정을 삭제했습니다.'); render(); }
+        catch (error) { toast(error.message, true); }
+      };
+    });
   },
 
   /* --------------------------- 지각 · 출퇴근 --------------------------- */
   async attendance(view) {
     setTitle('지각 · 출퇴근', '개인 QR을 스캔해 기록합니다. 대표원장과 실장의 수정 내용은 변경 이력에 남습니다.');
-    const [rows, staff, settings] = await Promise.all([
+    const [rows, lateReviews, staff, settings] = await Promise.all([
       api('GET', `/api/attendance?month=${S.month}`),
+      api('GET', `/api/late-reviews?month=${S.month}`),
       api('GET', '/api/staff'),
       canViewClinic() ? api('GET', '/api/settings') : Promise.resolve({}),
     ]);
     const isManager = canManageClinic();
+    const confirmedLate = lateReviews.filter((r) => r.status === 'approved' || r.status === 'recorded');
     view.innerHTML = `
       ${monthToolbar(isManager ? '<button class="btn" id="editBtn">근태 기록 입력 · 수정</button>' : '')}
       <div class="grid g3">
         ${tile('기록 건수', rows.length, '일')}
-        ${tile('지각 건수', rows.filter((r) => r.late_minutes > 0 && !r.excused).length, '회')}
-        ${tile('지각 누적', rows.filter((r) => !r.excused).reduce((a, r) => a + r.late_minutes, 0), '분')}
+        ${tile('확정 지각 건수', confirmedLate.length, '회')}
+        ${tile('확정 지각 누적', confirmedLate.reduce((a, r) => a + r.late_minutes, 0), '분')}
       </div>
       <div class="card">
         <div class="head"><h3>근태 기록</h3><div class="spacer"></div>
@@ -702,16 +858,34 @@ const PAGES = {
         <div class="table-wrap"><table>
           <thead><tr><th>날짜</th><th>직원</th><th>예정 출근</th><th>실제 출근</th><th>퇴근</th><th class="num">지각</th><th>사유</th><th>수정자</th>${isManager ? '<th class="num">관리</th>' : ''}</tr></thead>
           <tbody>${rows.map((a) => `<tr>
-            <td>${a.work_date}</td><td>${esc(a.name)}</td><td>${a.scheduled_in}</td>
-            <td>${a.actual_in || '-'}</td><td>${a.actual_out || '-'}</td>
+            <td>${esc(a.work_date)}</td><td>${esc(a.name)}</td><td>${esc(a.scheduled_in || '-')}</td>
+            <td>${esc(a.actual_in || '-')}${a.actual_in_at && koreaDate(new Date(a.actual_in_at)) !== a.work_date ? ' (다음 날)' : ''}</td>
+            <td>${esc(a.actual_out || '-')}${a.actual_out_at && koreaDate(new Date(a.actual_out_at)) !== a.work_date ? ' (다음 날)' : ''}</td>
             <td class="num">${a.excused ? '<span class="tag canceled">예외</span>' : a.late_minutes > 0 ? `<b style="color:#c53030">${a.late_minutes}분</b>` : '-'}</td>
             <td>${esc(a.late_reason || a.note || '-')}</td>
             <td>${esc(a.editor || '-')}</td>
             ${isManager ? `<td class="num"><button class="btn ghost sm" data-att='${esc(JSON.stringify({ user_id: a.user_id, work_date: a.work_date, scheduled_in: a.scheduled_in, actual_in: a.actual_in, actual_out: a.actual_out, late_reason: a.late_reason, excused: a.excused, note: a.note }))}'>수정</button></td>` : ''}
           </tr>`).join('') || `<tr><td colspan="${isManager ? 9 : 8}" class="empty">기록이 없습니다.</td></tr>`}</tbody>
         </table></div>
+      </div>
+      <div class="card">
+        <div class="head"><h3>지각 확인</h3><div class="spacer"></div><span>${S.month}</span></div>
+        <p class="sub-desc">실장이 확인한 뒤 대표원장이 지각을 확정하거나 예외 처리합니다. 실장 본인은 대표원장이 확인합니다.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>날짜</th><th>직원</th><th>지각</th><th>사유</th><th>상태</th><th>확인자</th><th class="num">처리</th></tr></thead>
+          <tbody>${lateReviews.map((r) => `<tr>
+            <td>${esc(r.work_date)}</td><td>${esc(r.name)}</td><td>${r.late_minutes}분</td>
+            <td>${esc(r.late_reason || r.attendance_note || '-')}</td>
+            <td>${r.status === 'pending' ? r.approval_path === 'owner_only' ? '대표원장 확인 대기'
+              : r.manager_confirmed_by ? '대표원장 최종 대기' : '실장 확인 대기'
+              : r.status === 'rejected' ? '예외 처리' : r.status === 'recorded' ? '확인 불필요 · 기록' : '지각 확정'}</td>
+            <td>${esc(r.manager_name || '-')}${r.final_name ? ` → ${esc(r.final_name)}` : ''}</td>
+            <td class="num">${lateReviewButtons(r)}</td>
+          </tr>`).join('') || '<tr><td colspan="7" class="empty">지각 기록이 없습니다.</td></tr>'}</tbody>
+        </table></div>
       </div>`;
     bindMonth();
+    bindLateReview();
     if (isManager) {
       $('#editBtn').onclick = () => attendanceForm(staff, null);
       $$('[data-att]').forEach((b) => { b.onclick = () => attendanceForm(staff, JSON.parse(b.dataset.att)); });
@@ -877,7 +1051,7 @@ const PAGES = {
           <thead><tr><th>역할</th><th>권한 범위</th></tr></thead>
           <tbody>
             <tr><td><span class="tag owner">대표원장</span></td><td>전체 조회, 승인, 직원·설정·출퇴근 수정</td></tr>
-            <tr><td><span class="tag director">원장</span></td><td>치과 전체 현황 조회, 본인 신청·QR 사용 (수정·승인 권한 없음)</td></tr>
+            <tr><td><span class="tag director">원장</span></td><td>본인 인사·근태 기록 조회, 본인 신청·QR 사용 (수정·승인 권한 없음)</td></tr>
             <tr><td><span class="tag manager">실장</span></td><td>직원 계정 관리, 출퇴근·환자 지표 수정, 설정된 범위에서 승인</td></tr>
             <tr><td><span class="tag staff">직원</span></td><td>본인 근태 조회, 개인 QR 출퇴근 기록, 연차·초과근무 신청</td></tr>
           </tbody>
@@ -919,9 +1093,16 @@ function weekdayLabel(days) {
 function actionButtons(kind, r) {
   if (isDemoViewer()) return '-';
   const out = [];
-  if (r.status === 'pending' && S.canApprove) {
-    out.push(`<button class="btn ok sm" data-dec="approved" data-kind="${kind}" data-id="${r.id}">승인</button>`);
-    out.push(`<button class="btn bad sm" data-dec="rejected" data-kind="${kind}" data-id="${r.id}">반려</button>`);
+  const canDecide = kind === 'overtime'
+    ? (S.me.role === 'manager' && r.approval_path === 'two_stage' && !r.manager_confirmed_by) ||
+      (S.me.role === 'owner' && (r.approval_path === 'owner_only' || Boolean(r.manager_confirmed_by)))
+    : S.canApprove;
+  if (r.status === 'pending' && canDecide) {
+    const label = kind === 'overtime'
+      ? S.me.role === 'manager' ? '실장 확인' : '최종 확정' : '승인';
+    out.push(`<button class="btn ok sm" data-dec="approved" data-kind="${kind}" data-id="${r.id}">${label}</button>`);
+    if (kind !== 'overtime' || S.me.role === 'owner')
+      out.push(`<button class="btn bad sm" data-dec="rejected" data-kind="${kind}" data-id="${r.id}">반려</button>`);
   }
   if (r.status === 'pending' && r.user_id === S.me.id) {
     out.push(`<button class="btn ghost sm" data-cancel="${kind}:${r.id}">취소</button>`);
@@ -929,12 +1110,39 @@ function actionButtons(kind, r) {
   return out.join(' ') || '-';
 }
 
+function lateReviewButtons(r) {
+  if (isDemoViewer() || r.status !== 'pending') return '-';
+  const manager = S.me.role === 'manager' && r.approval_path === 'two_stage' && !r.manager_confirmed_by;
+  const owner = S.me.role === 'owner' &&
+    (r.approval_path === 'owner_only' || Boolean(r.manager_confirmed_by));
+  if (manager) return `<button class="btn ok sm" data-late-dec="approved" data-attendance-id="${r.attendance_id}">실장 확인</button>`;
+  if (owner) return `<button class="btn ok sm" data-late-dec="approved" data-attendance-id="${r.attendance_id}">지각 확정</button> <button class="btn ghost sm" data-late-dec="rejected" data-attendance-id="${r.attendance_id}">예외 처리</button>`;
+  return '-';
+}
+
+function bindLateReview() {
+  $$('[data-late-dec]').forEach((button) => {
+    button.onclick = async () => {
+      try {
+        const result = await api('POST', `/api/late-reviews/${button.dataset.attendanceId}/decide`,
+          { status: button.dataset.lateDec });
+        toast(result.status === 'manager_confirmed' || result.stage === 'pending_owner'
+          ? '실장 확인을 마쳤습니다.'
+          : button.dataset.lateDec === 'approved' ? '지각을 확정했습니다.' : '예외 처리했습니다.');
+        render();
+      } catch (error) { toast(error.message, true); }
+    };
+  });
+}
+
 function bindDecide() {
   $$('[data-dec]').forEach((b) => {
     b.onclick = async () => {
       try {
-        await api('POST', `/api/${b.dataset.kind}/${b.dataset.id}/decide`, { status: b.dataset.dec });
-        toast(b.dataset.dec === 'approved' ? '승인했습니다.' : '반려했습니다.');
+        const result = await api('POST', `/api/${b.dataset.kind}/${b.dataset.id}/decide`, { status: b.dataset.dec });
+        toast(result.status === 'manager_confirmed' || result.stage === 'pending_owner'
+          ? '실장 확인을 마쳤습니다. 대표원장 최종 확정을 기다립니다.'
+          : b.dataset.dec === 'approved' ? '승인했습니다.' : '반려했습니다.');
         render();
       } catch (e) { toast(e.message, true); }
     };
@@ -960,6 +1168,32 @@ function tenure(hireDate) {
 }
 
 const WEEKDAYS = [[1, '월'], [2, '화'], [3, '수'], [4, '목'], [5, '금'], [6, '토'], [7, '일']];
+
+async function weeklyScheduleForm(u) {
+  if (!u) return;
+  try {
+    const schedule = await api('GET', `/api/staff/${u.id}/weekly-schedule`);
+    modal(`${u.name} 요일 근무표`, `
+      <p class="sub-desc">요일마다 실제 근무 시작과 종료를 입력하세요. 휴무 요일은 체크를 해제합니다. 야간 근무는 종료 시간이 시작 시간보다 빠르면 다음 날 종료로 계산합니다.</p>
+      ${WEEKDAYS.map(([day, label]) => {
+        const row = schedule.rows.find((item) => item.weekday === day);
+        return `<div class="row" style="align-items:center">
+          <label class="field" style="min-width:75px"><span>${label}요일</span><input name="wd-${day}" type="checkbox" ${row?.is_workday ? 'checked' : ''} /></label>
+          <label class="field"><span>출근</span><input name="start-${day}" type="time" value="${esc(row?.work_start || '')}" /></label>
+          <label class="field"><span>퇴근</span><input name="end-${day}" type="time" value="${esc(row?.work_end || '')}" /></label>
+        </div>`;
+      }).join('')}`,
+    async (data, close) => {
+      const rows = WEEKDAYS.map(([weekday]) => ({
+        weekday, is_workday: Boolean(data[`wd-${weekday}`]),
+        work_start: data[`start-${weekday}`] || null,
+        work_end: data[`end-${weekday}`] || null,
+      }));
+      await api('PUT', `/api/staff/${u.id}/weekly-schedule`, { rows });
+      close(); toast(`${u.name} 직원의 요일 근무표를 저장했습니다.`); render();
+    });
+  } catch (error) { toast(error.message, true); }
+}
 
 function staffForm(u) {
   const isOwner = S.me.role === 'owner';
@@ -1004,7 +1238,7 @@ function staffForm(u) {
     <div class="row">
       <label class="field"><span>출근시간</span><input name="work_start" type="time" value="${u ? u.work_start : S.settings.work_start}" required /></label>
       <label class="field"><span>퇴근시간</span><input name="work_end" type="time" value="${u ? u.work_end : S.settings.work_end}" required /></label>
-      <label class="field"><span>발생 연차 (일)</span><input name="annual_total" type="number" step="0.5" min="0" max="30" value="${u ? u.annual_total : S.settings.annual_default}" required /></label>
+      ${u ? '' : `<label class="field"><span>올해 지급 연차 (일)</span><input name="annual_total" type="number" step="0.01" min="0" max="365" value="${esc(S.settings.annual_default || 15)}" required /></label>`}
     </div>`,
     async (data, close) => {
       const wd = $$('input[name="wd"]:checked').map((i) => i.value);
@@ -1020,6 +1254,34 @@ function staffForm(u) {
       await render();
       if (created) showStaffBadge({ id: created.id, name: data.name });
     });
+}
+
+function entitlementForm(u) {
+  if (!u) return;
+  const year = todayStr().slice(0, 4);
+  modal(`${u.name} 연차 지급 확인`, `
+    <p class="sub-desc">직원별 지급일수를 연도마다 확인해 저장합니다. 이전 연도의 지급 기록은 유지됩니다.</p>
+    <div class="row">
+      <label class="field"><span>연도</span><input name="year" type="number" min="2000" max="2100" step="1" value="${year}" required /></label>
+      <label class="field"><span>지급 연차 (일)</span><input name="days" type="number" min="0" max="365" step="0.01" value="${u.leave.confirmed ? u.leave.total : u.annual_total}" required /></label>
+    </div>
+    <p class="sub-desc" id="entitlementStatus">${u.leave.confirmed ? `올해 ${u.leave.total}일 확인됨 · 사용 ${u.leave.used}일` : '올해 지급일수 확인이 필요합니다.'}</p>`,
+  async (data, close) => {
+    await api('PUT', `/api/staff/${u.id}/leave-entitlements/${data.year}`, { days: data.days });
+    close();
+    toast(`${u.name} 직원의 ${data.year}년 연차 지급일수를 저장했습니다.`);
+    render();
+  });
+  const yearInput = $('#modal input[name="year"]');
+  yearInput.onchange = async () => {
+    try {
+      const summary = await api('GET', `/api/staff/${u.id}/leave-entitlements/${yearInput.value}`);
+      $('#modal input[name="days"]').value = summary.confirmed ? summary.total : u.annual_total;
+      $('#entitlementStatus').textContent = summary.confirmed
+        ? `${summary.year}년 ${summary.total}일 확인됨 · 사용 ${summary.used}일`
+        : `${summary.year}년 지급일수 확인이 필요합니다. 사용 기록 ${summary.used}일`;
+    } catch (error) { toast(error.message, true); }
+  };
 }
 
 async function showStaffBadge(u) {
@@ -1104,12 +1366,8 @@ function attendanceForm(staff, a) {
     </div>
     <label class="field"><span>지각 사유</span><input name="late_reason" value="${a ? esc(a.late_reason) : ''}" placeholder="예: 대중교통 지연" /></label>
     <label class="field"><span>메모</span><input name="note" value="${a ? esc(a.note || '') : ''}" /></label>
-    <label class="field" style="display:flex;align-items:center;gap:8px">
-      <input type="checkbox" name="excused" style="width:16px" ${a && a.excused ? 'checked' : ''} />
-      <span style="margin:0">지각 예외 처리 (집계에서 제외)</span>
-    </label>`,
+    <div class="note">지각 예외 처리는 실장 확인 후 대표원장이 최종 반려할 때 반영됩니다.</div>`,
     async (data, close) => {
-      data.excused = data.excused ? 1 : 0;
       await api('POST', '/api/attendance', data);
       close(); toast('근태 기록을 저장했습니다.'); render();
     });
@@ -1133,8 +1391,9 @@ async function boot() {
     const me = await api('GET', '/api/me');
     S.me = me.user;
     S.canApprove = me.canApprove;
+    if (S.me.must_change_password) { renderRequiredPasswordChange(); return; }
     try { const mine = await api('GET', '/api/staff'); const row = mine.find((r) => r.id === S.me.id); if (row) S.myRemain = row.leave.remain; } catch {}
-    S.settings = S.me.role === 'staff'
+    S.settings = !canViewClinic()
       ? { clinic_name: '치과 운영관리', work_start: '09:00', work_end: '18:00', work_days: '1,2,3,4,5', annual_default: 15 }
       : await api('GET', '/api/settings');
     if (!canManageClinic() && ['settings', 'audit'].includes(S.page)) S.page = 'dashboard';
