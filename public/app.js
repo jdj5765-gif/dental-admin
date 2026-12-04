@@ -98,7 +98,7 @@ function renderLogin(message = '') {
         <label class="field"><span>아이디</span><input name="username" autocomplete="username" required /></label>
         <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
         <button class="btn" style="width:100%;margin-top:4px">로그인</button>
-        <button class="auth-switch" id="showSignup" type="button">직원 회원가입</button>
+        <button class="auth-switch" id="showSignup" type="button">회원가입</button>
         <p class="auth-help">직원 가입 신청은<br />대표원장 또는 실장 승인 후 사용할 수 있습니다.</p>
       </form>
     </div>`;
@@ -120,7 +120,7 @@ function renderSignup() {
     <div class="login-wrap">
       <form class="login-card" id="signupForm">
         <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
-        <h1>직원 회원가입</h1>
+        <h1>회원가입</h1>
         <p class="sub">신청 후 대표원장 또는 실장이 승인하면 로그인하고 출퇴근 QR을 받을 수 있습니다.</p>
         <label class="field"><span>이름</span><input name="name" autocomplete="name" minlength="2" maxlength="50" required /></label>
         <label class="field"><span>아이디</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_]{3,20}" title="영문·숫자·밑줄 3~20자" required /></label>
