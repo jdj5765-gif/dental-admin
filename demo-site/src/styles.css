@@ -97,10 +97,7 @@ h1, h2, h3 { letter-spacing: -.035em; }
 .demo-toolbar { justify-content: flex-end; margin-bottom: 16px; }
 .demo-action { border: 1px solid #b6c8f3; background: #eef3ff; color: var(--brand); padding: 8px 12px; border-radius: 9px; font-size: 14px; font-weight: 750; white-space: nowrap; }
 .demo-action:hover { background: #dfe9ff; }
-.demo-action.demo-review { padding: 8px 12px; font-size: 14px; font-weight: 800; margin-left: 8px; background: var(--green); border-color: var(--green); color: #fff; }
-.demo-action.demo-review:hover { background: #066845; border-color: #066845; }
-.demo-action.demo-review[aria-label$="반려"], .demo-action.demo-review[aria-label$="예외 처리"] { background: var(--red); border-color: var(--red); }
-.demo-action.demo-review[aria-label$="반려"]:hover, .demo-action.demo-review[aria-label$="예외 처리"]:hover { background: #872530; border-color: #872530; }
+.demo-action.demo-review { padding: 5px 8px; font-size: 12px; margin-left: 6px; }
 .demo-modal-overlay { position: fixed; z-index: 100; inset: 0; background: #151b2b88; display: grid; place-items: center; padding: 20px; }
 .demo-modal { width: min(100%, 560px); max-height: min(90vh, 850px); overflow: auto; background: #fff; border-radius: 18px; padding: 24px; box-shadow: 0 22px 60px #151b2b44; }
 .demo-close { border: 0; background: transparent; font-size: 28px; line-height: 1; color: var(--muted); }
