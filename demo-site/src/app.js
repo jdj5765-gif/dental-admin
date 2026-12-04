@@ -108,8 +108,8 @@ function schedulePage() {
   return `${pageHead('근무표 · 휴진일', '병원 진료시간과 직원별 근무시간은 별도로 관리합니다.')}
     <div class="grid two"><div class="card"><div class="card-head"><h2>병원 진료시간</h2><span class="pill blue">제공해주신 기준</span></div>${table(['요일', '진료 시작', '진료 종료', '점심', '구분'], clinicHours.map((r) => `<tr><td class="name">${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${status(r[4])}</td></tr>`))}</div>
     <div class="card"><h2>공휴일·휴진일</h2><p class="card-sub">한국 공휴일을 초안으로 불러오고 매년 확인합니다.</p>${table(['날짜', '휴진 사유', '확인'], [
-      '<tr><td>2026.12.25</td><td class="name">기독탄신일</td><td><span class="pill green">연도 확인 완료</span></td></tr>',
-      '<tr><td>2027.01.01</td><td class="name">신정</td><td><span class="pill amber">다음 연도 확인 필요</span></td></tr>',
+      '<tr><td>2026.12.25</td><td class="name">크리스마스</td><td><span class="pill green">연도 확인 완료</span></td></tr>',
+      '<tr><td>2027.01.01</td><td class="name">새해 첫날</td><td><span class="pill amber">다음 연도 확인 필요</span></td></tr>',
     ])}<p class="footer-note">공휴일 자료는 변경될 수 있으므로 관리자가 연도별로 확인합니다.</p></div></div>
     <div class="card"><h2>직원별 요일 근무표 예시</h2><p class="card-sub">진료시간을 전 직원의 출퇴근 기준으로 자동 적용하지 않습니다.</p>${table(['직원', '직책', '등록된 근무표'], staff.slice(1, 6).map((s) => `<tr><td class="name">${esc(s.name)}</td><td>${esc(s.position)}</td><td>${esc(s.schedule)}</td></tr>`))}</div>`;
 }

@@ -26,6 +26,9 @@ const S = {
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const holidayDisplayName = (name, source) => source === 'kasi'
+  ? String(name ?? '').replace(/기독탄신일|성탄절/g, '크리스마스').replace(/신정|1월 1일/g, '새해 첫날')
+  : name;
 const num = (n) => Number(n || 0).toLocaleString('ko-KR');
 const hm = (m) => `${Math.floor((m || 0) / 60)}시간 ${(m || 0) % 60}분`;
 const todayStr = koreaDate;
@@ -762,7 +765,7 @@ const PAGES = {
         <div class="head"><h3>치과 휴무일</h3><span class="spacer"></span><span>${data.month}</span></div>
         <div class="table-wrap"><table>
           <thead><tr><th>날짜</th><th>이름</th><th>출처</th><th>메모</th><th>변경자</th>${canManage ? '<th class="num">관리</th>' : ''}</tr></thead>
-          <tbody>${data.holidays.map((h) => `<tr><td>${esc(h.work_date)}</td><td>${esc(h.name)}</td><td>${h.source === 'kasi' ? '한국천문연구원' : '직접 등록'}</td><td>${esc(h.note || '-')}</td><td>${esc(h.editor || '-')}</td>
+          <tbody>${data.holidays.map((h) => `<tr><td>${esc(h.work_date)}</td><td>${esc(holidayDisplayName(h.name, h.source))}</td><td>${h.source === 'kasi' ? '한국천문연구원' : '직접 등록'}</td><td>${esc(h.note || '-')}</td><td>${esc(h.editor || '-')}</td>
             ${canManage ? `<td class="num"><button class="btn ghost sm" data-holiday-delete="${esc(h.work_date)}">삭제</button></td>` : ''}</tr>`).join('') || `<tr><td colspan="${canManage ? 6 : 5}" class="empty">등록된 휴무일이 없습니다.</td></tr>`}</tbody>
         </table></div>
       </div>
