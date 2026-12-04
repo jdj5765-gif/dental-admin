@@ -23,4 +23,4 @@ npx --yes deno test --quiet --allow-read --config supabase/functions/dental-admi
 4. `/api/holiday-years/:year/import`로 한국천문연구원 공휴일 초안을 가져오고 휴무일을 확인한 뒤 `/api/holiday-years/:year/confirm`으로 연도를 확정합니다. 미확정 연도는 QR 및 연차 신청을 거부합니다. 공식 발표 전 자료는 `provisional`로 표시됩니다.
 5. 직원별 해당 연도의 지급 연차를 입력·확인합니다.
 
-API 기본 URL은 `https://<project-ref>.supabase.co/functions/v1/dental-admin/api/`입니다. 사이트 브라우저는 서울 함수 실행을 위해 `?forceFunctionRegion=ap-northeast-2`를 붙입니다. CORS는 배포 사이트 주소 하나만 허용합니다.
+API 기본 URL은 `https://<project-ref>.supabase.co/functions/v1/dental-admin/api/`입니다. 사이트 브라우저는 서울 함수 실행을 위해 `?forceFunctionRegion=ap-northeast-2`를 붙입니다. CORS는 운영 Sites와 Vercel의 정확한 주소만 허용합니다.

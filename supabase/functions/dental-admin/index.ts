@@ -21,7 +21,10 @@ import {
 } from './settings.ts';
 import { beforePasswordChangeAllowed, HttpError, numberId } from './utils.ts';
 
-const SITE_ORIGIN = 'https://doctor-bae-hr.jdj5765.chatgpt.site';
+const SITE_ORIGINS = new Set([
+  'https://doctor-bae-hr.jdj5765.chatgpt.site',
+  'https://doctor-bae-hr.vercel.app',
+]);
 function headers(origin: string | null): Headers {
   const out = new Headers({
     'Content-Type': 'application/json; charset=utf-8',
@@ -30,8 +33,8 @@ function headers(origin: string | null): Headers {
     'Referrer-Policy': 'no-referrer',
     'Vary': 'Origin',
   });
-  if (origin === SITE_ORIGIN) {
-    out.set('Access-Control-Allow-Origin', SITE_ORIGIN);
+  if (origin && SITE_ORIGINS.has(origin)) {
+    out.set('Access-Control-Allow-Origin', origin);
     out.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     out.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
     out.set('Access-Control-Max-Age', '600');
@@ -159,7 +162,7 @@ async function route(req: Request, url: URL) {
 }
 Deno.serve(async (req: Request) => {
   const origin = req.headers.get('Origin');
-  if (origin && origin !== SITE_ORIGIN)
+  if (origin && !SITE_ORIGINS.has(origin))
     return response({ error: '허용되지 않은 출처입니다.' }, 403, origin);
   if (req.method === 'OPTIONS')
     return new Response(null,{status:204,headers:headers(origin)});
