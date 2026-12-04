@@ -7,7 +7,7 @@ const staff = [
   { id: 1, name: '김가람', role: '대표원장', position: '대표원장', hire: '2021-03-02', total: 20, used: 6, pending: 1, schedule: '월·목 10:00–21:00 / 화·수 10:00–19:00 / 금 10:00–18:30' },
   { id: 2, name: '박지윤', role: '원장', position: '원장', hire: '2023-05-15', total: 15, used: 4, pending: 0, schedule: '월·수·금 10:00–18:30 / 토 09:30–14:00' },
   { id: 3, name: '이서연', role: '실장', position: '실장', hire: '2022-01-03', total: 17, used: 3.5, pending: 0.5, schedule: '월·목 10:00–21:00 / 화·수·금 10:00–19:00' },
-  { id: 4, name: '한도윤', role: '직원', position: '치과위생사', hire: '2024-09-02', total: 15, used: 7, pending: 1, schedule: '월·화·목 10:00–19:00 / 금 10:00–18:30 / 토 09:30–14:00' },
+  { id: 4, name: '한도윤', role: '직원', position: '치과위생사', hire: '2024-09-02', total: 15, used: 7, pending: 2, schedule: '월·화·목 10:00–19:00 / 금 10:00–18:30 / 토 09:30–14:00' },
   { id: 5, name: '윤서아', role: '직원', position: '데스크', hire: '2025-02-10', total: 15, used: 2, pending: 0, schedule: '화·수·목 10:00–19:00 / 금 10:00–18:30 / 토 09:30–14:00' },
   { id: 6, name: '최하린', role: '직원', position: '진료보조', hire: '2025-06-16', total: 12, used: 1, pending: 0, schedule: '화·수·목·금 10:00–18:30 / 토 09:30–14:00' },
 ];
@@ -23,7 +23,7 @@ const overtime = [
   { date: '12.03', name: '윤서아', scheduled: '19:00', out: '20:05', minutes: 65, manager: '이서연 확인', owner: '대기', status: '대표원장 확인 대기' },
   { date: '12.02', name: '이서연', scheduled: '19:00', out: '19:35', minutes: 35, manager: '본인 기록', owner: '김가람 확인', status: '확정' },
   { date: '12.01', name: '최하린', scheduled: '18:30', out: '19:15', minutes: 45, manager: '이서연 확인', owner: '김가람 확인', status: '확정' },
-  { date: '11.30', name: '김가람', scheduled: '21:00', out: '21:20', minutes: 20, manager: '해당 없음', owner: '해당 없음', status: '기록만' },
+  { date: '12.01', name: '김가람', scheduled: '19:00', out: '19:20', minutes: 20, manager: '해당 없음', owner: '해당 없음', status: '기록만' },
 ];
 const attendance = [
   { date: '12.04', name: '김가람', scheduled: '10:00', in: '09:53', out: '18:29', late: '—', status: '정상' },
@@ -101,7 +101,7 @@ function attendancePage() {
   return `${pageHead('출퇴근 · 지각', '병원에 둔 갤럭시 또는 PC QR 리더기로 기록합니다.')}
     <div class="grid two"><div class="card"><h2>QR 스캔 흐름</h2><p class="card-sub">실제 운영 화면의 사용 흐름을 설명하는 예시입니다.</p><div class="qr-row"><div class="sample-qr" aria-hidden="true"></div><div><strong>직원별 QR 배지</strong><p class="muted small">첫 태그 출근 · 다음 태그 퇴근<br />이 그림은 스캔할 수 없는 예시입니다.</p></div></div></div><div class="card"><h2>기기 연결</h2><p class="card-sub">관리자가 치과에 놓인 스캔용 기기를 연결합니다.</p><div class="note">갤럭시 카메라와 PC용 USB 2D QR 리더기가 같은 스캐너 주소를 사용합니다. 이 데모는 카메라·기기 연결을 실행하지 않습니다.</div></div></div>
     <div class="card"><div class="card-head"><h2>출퇴근 기록</h2><span class="pill blue">가짜 스캔 기록</span></div>${table(['날짜', '직원', '예정 출근', 'QR 출근', 'QR 퇴근', '지각', '처리'], attendance.map((r) => `<tr><td>${r.date}</td><td class="name">${esc(r.name)}</td><td>${r.scheduled}</td><td>${r.in}</td><td>${r.out}</td><td>${r.late}</td><td>${status(r.status)}</td></tr>`))}</div>
-    <div class="card"><h2>지각 확인</h2><p class="card-sub">지각도 실장 확인 후 대표원장이 최종 확인합니다.</p>${table(['날짜', '직원', '지각', '실장 확인', '대표원장 확인', '상태'], lateReviews.map((r) => `<tr><td>${r.date}</td><td class="name">${esc(r.name)}</td><td>${r.minutes}</td><td>${esc(r.manager)}</td><td>${esc(r.owner)}</td><td>${status(r.status)}</td></tr>`))}</div>`;
+    <div class="card"><h2>지각 확인</h2><p class="card-sub">예시 지각 분은 예정 출근 시각에서 5분 유예를 뺀 값입니다. 실장 확인 후 대표원장이 최종 확인합니다.</p>${table(['날짜', '직원', '지각', '실장 확인', '대표원장 확인', '상태'], lateReviews.map((r) => `<tr><td>${r.date}</td><td class="name">${esc(r.name)}</td><td>${r.minutes}</td><td>${esc(r.manager)}</td><td>${esc(r.owner)}</td><td>${status(r.status)}</td></tr>`))}</div>`;
 }
 
 function schedulePage() {

@@ -128,7 +128,9 @@ select { border: 1px solid #d4d8e0; border-radius: 9px; background: #fff; paddin
   .app { display: block; }
   .side { min-height: auto; }
   .brand { padding: 18px; }
-  .side-identity, .side-bottom { display: none; }
+  .side-identity { display: none; }
+  .side-bottom { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 18px 14px; }
+  .side-bottom button { white-space: nowrap; }
   .navigation { display: flex; overflow-x: auto; padding: 0 12px 12px; gap: 3px; }
   .navigation button { white-space: nowrap; font-size: 14px; }
   .nav-group { display: none; }
