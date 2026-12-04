@@ -94,7 +94,6 @@ function renderLogin(message = '') {
   $('#root').innerHTML = `
     <div class="login-wrap">
       <form class="login-card" id="loginForm">
-        <div class="login-eyebrow">직원 인사관리</div>
         <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
         <h1>닥터배치과 인사관리</h1>
         <p class="sub">직원 · 연차 · 출퇴근 관리</p>
@@ -123,7 +122,6 @@ function renderSignup() {
   $('#root').innerHTML = `
     <div class="login-wrap">
       <form class="login-card" id="signupForm">
-        <div class="login-eyebrow">직원 인사관리</div>
         <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
         <h1>회원가입</h1>
         <p class="sub">신청 후 대표원장 또는 실장이 승인하면 로그인하고 출퇴근 QR을 받을 수 있습니다.</p>
@@ -158,7 +156,6 @@ function renderSignup() {
 
 function renderRequiredPasswordChange() {
   $('#root').innerHTML = `<div class="login-wrap"><form class="login-card" id="requiredPasswordForm">
-    <div class="login-eyebrow">직원 인사관리</div>
     <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
     <h1>첫 비밀번호 변경</h1>
     <p class="sub">초기 비밀번호를 본인만 아는 새 비밀번호로 변경해야 관리 화면을 사용할 수 있습니다.</p>

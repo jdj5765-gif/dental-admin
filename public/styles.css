@@ -43,7 +43,6 @@ svg { flex: 0 0 auto; }
   width: 100%; max-width: 440px; min-width: 0; background: var(--panel); padding: 36px;
   border: 1px solid var(--line); border-radius: 22px; box-shadow: 0 12px 36px rgba(20, 25, 38, .07);
 }
-.login-eyebrow { display: table; color: var(--brand); background: var(--brand-soft); border-radius: 30px; padding: 5px 12px; font-size: 14px; font-weight: 800; margin-bottom: 18px; }
 .login-logo { width: 54px; height: 54px; display: block; margin-bottom: 18px; }
 .login-card h1 { font-size: 27px; margin-bottom: 5px; }
 .login-card p.sub { color: var(--muted); margin: 0 0 28px; font-size: 15px; }
