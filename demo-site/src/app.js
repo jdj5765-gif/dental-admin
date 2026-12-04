@@ -8,34 +8,35 @@ const staff = [
   { id: 2, name: '박지윤', role: '원장', position: '원장', hire: '2023-05-15', total: 15, used: 4, pending: 0, schedule: '월·수·금 10:00–18:30 / 토 09:30–14:00' },
   { id: 3, name: '이서연', role: '실장', position: '실장', hire: '2022-01-03', total: 17, used: 3.5, pending: 0.5, schedule: '월·목 10:00–21:00 / 화·수·금 10:00–19:00' },
   { id: 4, name: '한도윤', role: '직원', position: '치과위생사', hire: '2024-09-02', total: 15, used: 7, pending: 1, schedule: '월·화·목 10:00–19:00 / 금 10:00–18:30 / 토 09:30–14:00' },
-  { id: 5, name: '윤서아', role: '직원', position: '데스크', hire: '2025-02-10', total: 15, used: 2, pending: 0, schedule: '화·수·목·금 10:00–19:00 / 토 09:30–14:00' },
-  { id: 6, name: '최하린', role: '직원', position: '진료보조', hire: '2025-06-16', total: 12, used: 1, pending: 0, schedule: '월·화·수·금 10:00–18:30 / 토 09:30–14:00' },
+  { id: 5, name: '윤서아', role: '직원', position: '데스크', hire: '2025-02-10', total: 15, used: 2, pending: 0, schedule: '화·수·목 10:00–19:00 / 금 10:00–18:30 / 토 09:30–14:00' },
+  { id: 6, name: '최하린', role: '직원', position: '진료보조', hire: '2025-06-16', total: 12, used: 1, pending: 0, schedule: '화·수·목·금 10:00–18:30 / 토 09:30–14:00' },
 ];
 const leave = [
-  { name: '한도윤', period: '12.09 – 12.10', type: '연차', days: 2, status: '실장 확인 대기' },
+  { name: '한도윤', period: '12.10 – 12.11', type: '연차', days: 2, status: '실장 확인 대기' },
   { name: '김가람', period: '12.18', type: '연차', days: 1, status: '대표원장 기록' },
   { name: '이서연', period: '12.11', type: '오후 반차', days: 0.5, status: '확정' },
   { name: '윤서아', period: '11.27', type: '연차', days: 1, status: '확정' },
-  { name: '박지윤', period: '11.19', type: '연차', days: 1, status: '확정' },
+  { name: '박지윤', period: '11.20', type: '연차', days: 1, status: '확정' },
 ];
 const overtime = [
   { date: '12.04', name: '한도윤', scheduled: '18:30', out: '19:10', minutes: 40, manager: '대기', owner: '대기', status: '실장 확인 대기' },
   { date: '12.03', name: '윤서아', scheduled: '19:00', out: '20:05', minutes: 65, manager: '이서연 확인', owner: '대기', status: '대표원장 확인 대기' },
-  { date: '12.02', name: '이서연', scheduled: '21:00', out: '21:35', minutes: 35, manager: '본인 기록', owner: '김가람 확인', status: '확정' },
+  { date: '12.02', name: '이서연', scheduled: '19:00', out: '19:35', minutes: 35, manager: '본인 기록', owner: '김가람 확인', status: '확정' },
   { date: '12.01', name: '최하린', scheduled: '18:30', out: '19:15', minutes: 45, manager: '이서연 확인', owner: '김가람 확인', status: '확정' },
   { date: '11.30', name: '김가람', scheduled: '21:00', out: '21:20', minutes: 20, manager: '해당 없음', owner: '해당 없음', status: '기록만' },
 ];
 const attendance = [
-  { date: '12.04', name: '김가람', scheduled: '10:00', in: '09:53', out: '21:20', late: '—', status: '정상' },
-  { date: '12.04', name: '이서연', scheduled: '10:00', in: '09:58', out: '21:03', late: '—', status: '정상' },
-  { date: '12.04', name: '한도윤', scheduled: '10:00', in: '10:12', out: '19:10', late: '12분', status: '실장 확인 대기' },
-  { date: '12.04', name: '윤서아', scheduled: '10:00', in: '10:02', out: '19:00', late: '—', status: '정상' },
-  { date: '12.03', name: '최하린', scheduled: '10:00', in: '10:08', out: '18:34', late: '8분', status: '대표원장 확인 대기' },
+  { date: '12.04', name: '김가람', scheduled: '10:00', in: '09:53', out: '18:29', late: '—', status: '정상' },
+  { date: '12.04', name: '이서연', scheduled: '10:00', in: '09:58', out: '18:59', late: '—', status: '정상' },
+  { date: '12.04', name: '한도윤', scheduled: '10:00', in: '10:12', out: '19:10', late: '7분', status: '실장 확인 대기' },
+  { date: '12.04', name: '윤서아', scheduled: '10:00', in: '10:02', out: '18:30', late: '—', status: '정상' },
+  { date: '12.03', name: '최하린', scheduled: '10:00', in: '10:08', out: '18:29', late: '3분', status: '대표원장 확인 대기' },
+  { date: '12.02', name: '윤서아', scheduled: '10:00', in: '10:14', out: '19:00', late: '9분', status: '확정' },
 ];
 const lateReviews = [
-  { date: '12.04', name: '한도윤', minutes: '12분', manager: '대기', owner: '대기', status: '실장 확인 대기' },
-  { date: '12.03', name: '최하린', minutes: '8분', manager: '이서연 확인', owner: '대기', status: '대표원장 확인 대기' },
-  { date: '12.02', name: '윤서아', minutes: '14분', manager: '이서연 확인', owner: '김가람 확인', status: '확정' },
+  { date: '12.04', name: '한도윤', minutes: '7분', manager: '대기', owner: '대기', status: '실장 확인 대기' },
+  { date: '12.03', name: '최하린', minutes: '3분', manager: '이서연 확인', owner: '대기', status: '대표원장 확인 대기' },
+  { date: '12.02', name: '윤서아', minutes: '9분', manager: '이서연 확인', owner: '김가람 확인', status: '확정' },
 ];
 const clinicHours = [
   ['월요일', '10:00', '21:00', '13:00–14:30', '야간진료'],
