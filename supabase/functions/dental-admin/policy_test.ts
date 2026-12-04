@@ -16,6 +16,9 @@ Deno.test('forced password change permits self identity and password only',()=>{
 Deno.test('director sees own HR data only',()=>{
   const user={id:1,role:'director'} as User;
   if (canViewAll(user)) throw new Error('director got staff-wide access');
+  if (!canViewAll({id:2,role:'manager'} as User) ||
+      !canViewAll({id:3,role:'owner'} as User))
+    throw new Error('admins lost staff-wide access');
 });
 Deno.test('reconciliation preserves unchanged approval and flags changed review',()=>{
   const existing={source:'qr',status:'approved',start_time:'18:00',end_time:'19:00',

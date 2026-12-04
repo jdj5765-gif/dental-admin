@@ -1,14 +1,38 @@
 import { sql, audit, getUser, leaveSummary, rowDate, setting } from './db.ts';
 import { canApprove } from './dashboard.ts';
-import { leaveDays, scheduledEndAt, type WorkSchedule } from './schedule.ts';
+import { leaveDays, requireStaffSchedule, scheduleFor, scheduledEndAt, type WorkSchedule } from './schedule.ts';
 import { requireHolidayYear } from './holidays.ts';
 import { overtimePlan } from './reconcile.ts';
 import {
   approvalPath, asDate, bad, canViewAll, denied, durationMinutes, HttpError,
-  kstStamp, managerUp, numberId, owner, text, validDate, validMonth, type User,
+  kstStamp, managerUp, numberId, owner, text, validDate, validMonth, weekday, type User,
 } from './utils.ts';
 
 const leaveTypes = ['annual','half_am','half_pm','hourly'];
+async function qualifiedOvertimeMinutes(tx: any, row: any, value: unknown): Promise<number> {
+  if (value===undefined || value===null || value==='')
+    bad('대표원장이 보상휴가 대상 연장근로 시간을 명시해야 합니다. 해당 없으면 0분을 입력하세요.');
+  const qualified=Number(value);
+  if (!Number.isSafeInteger(qualified) || qualified<0 || qualified>Number(row.minutes))
+    bad('보상휴가 대상 시간은 기록된 초과근무 시간 이내여야 합니다.');
+  if (qualified>0) {
+    const start=String(row.start_time), end=String(row.end_time);
+    const workDate=asDate(row.work_date);
+    const holiday=await tx`select closed,source from dental_hr.clinic_holidays
+      where work_date=${row.work_date}`;
+    const target=await getUser(Number(row.user_id),tx);
+    if (!target) throw new HttpError(404,'직원 정보가 없습니다.');
+    await requireHolidayYear(workDate.slice(0,4),tx);
+    const schedule=await scheduleFor(target,workDate,tx);
+    await requireStaffSchedule(target,schedule,tx);
+    if (!schedule.is_workday || schedule.overnight ||
+        !schedule.work_end || start<schedule.work_end ||
+        end<=start || start<'06:00' || end>'22:00' ||
+        weekday(workDate)===7 || holiday[0]?.closed || holiday[0]?.source==='kasi')
+      bad('야간·휴일근로는 일반 연장근로 1.5배 적립 대상에 포함할 수 없습니다.');
+  }
+  return qualified;
+}
 export async function listLeave(actor: User, query: URLSearchParams) {
   const month = query.get('month'), status = query.get('status'), wanted = query.get('user_id');
   const range = month ? [`${validMonth(month)}-01`,
@@ -109,7 +133,7 @@ export async function createOvertime(actor: User, input: any) {
         start_time=excluded.start_time,end_time=excluded.end_time,
         minutes=excluded.minutes,reason=excluded.reason,source='manual',
         approval_path=excluded.approval_path,status=excluded.status,
-        manager_confirmed_by=null,manager_confirmed_at=null,decided_by=null,
+        qualified_minutes=0,manager_confirmed_by=null,manager_confirmed_at=null,decided_by=null,
         decided_at=null,decide_note='' returning id`;
     const id=Number(rows[0].id);
     await audit(tx,actor,reviewReset?'overtime.review-reset':'overtime.manual','overtime',id,
@@ -147,7 +171,7 @@ export async function syncQrOvertime(tx: any, user: User, workDate: string,
     await tx`update dental_hr.overtime_requests set
       start_time=${schedule.work_end},end_time=${endTime},minutes=${minutes},
       approval_path=${path},status=${path==='none'?'recorded':'pending'},
-      manager_confirmed_by=null,manager_confirmed_at=null,
+      qualified_minutes=0,manager_confirmed_by=null,manager_confirmed_at=null,
       decided_by=null,decided_at=null,decide_note='' where id=${existing.id}`;
     await audit(tx,null,plan.reviewReset?'overtime.review-reset':'overtime.qr-update',
       'overtime',existing.id,
@@ -186,6 +210,9 @@ export async function decide(actor: User, kind: 'leave'|'overtime', idInput: unk
         decided_by=${actor.id},decided_at=now(),decide_note=${note} where id=${id}`;
       await audit(tx,actor,`leave.${status}`,'leave',id,note);
     } else {
+      const targetRow=await tx`select user_id from dental_hr.overtime_requests where id=${id}`;
+      if (!targetRow[0]) throw new HttpError(404, '신청 내역이 없습니다.');
+      await tx`select id from dental_hr.users where id=${targetRow[0].user_id} for update`;
       const rows = await tx`select * from dental_hr.overtime_requests where id=${id} for update`;
       const row=rows[0];
       if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
@@ -199,16 +226,43 @@ export async function decide(actor: User, kind: 'leave'|'overtime', idInput: unk
         await audit(tx,actor,'overtime.manager-confirm','overtime',id,note);
         return {ok:true,status:'pending',stage:'pending_owner'};
       } else if (actor.role!=='owner' || actor.id===Number(row.user_id)) denied();
+      const qualified=status==='approved'
+        ? await qualifiedOvertimeMinutes(tx,row,input?.qualified_minutes) : 0;
       await tx`update dental_hr.overtime_requests set status=${status},
-        decided_by=${actor.id},decided_at=now(),decide_note=${note} where id=${id}`;
-      await audit(tx,actor,`overtime.${status}`,'overtime',id,note);
+        qualified_minutes=${qualified},decided_by=${actor.id},
+        decided_at=now(),decide_note=${note} where id=${id}`;
+      await audit(tx,actor,`overtime.${status}`,'overtime',id,
+        `${note} / 일반 연장근로 대상 ${qualified}분`);
     }
     return { ok: true, status };
+  });
+}
+export async function qualifyRecordedOvertime(actor: User, idInput: unknown, input: any) {
+  if (!owner(actor)) denied();
+  const id=numberId(idInput);
+  return sql.begin(async (tx: any) => {
+    await tx`select id from dental_hr.users where id=${actor.id} for update`;
+    const row=(await tx`select * from dental_hr.overtime_requests
+      where id=${id} for update`)[0];
+    if (!row) throw new HttpError(404,'초과근무 기록이 없습니다.');
+    if (row.status!=='recorded' || row.approval_path!=='none' ||
+        Number(row.user_id)!==actor.id) denied();
+    const qualified=await qualifiedOvertimeMinutes(tx,row,input?.qualified_minutes);
+    await tx`update dental_hr.overtime_requests set qualified_minutes=${qualified}
+      where id=${id}`;
+    await audit(tx,actor,'overtime.owner-classify','overtime',id,
+      `대표원장 본인 일반 연장근로 대상 ${qualified}분`);
+    return {ok:true,qualified_minutes:qualified};
   });
 }
 export async function cancelRequest(actor: User, kind: 'leave'|'overtime', idInput: unknown) {
   const id = numberId(idInput);
   return sql.begin(async (tx: any) => {
+    if (kind==='overtime') {
+      const targetRow=await tx`select user_id from dental_hr.overtime_requests where id=${id}`;
+      if (!targetRow[0]) throw new HttpError(404, '신청 내역이 없습니다.');
+      await tx`select id from dental_hr.users where id=${targetRow[0].user_id} for update`;
+    }
     const rows = kind === 'leave'
       ? await tx`select user_id,status from dental_hr.leave_requests where id=${id} for update`
       : await tx`select user_id,status from dental_hr.overtime_requests where id=${id} for update`;

@@ -1,6 +1,6 @@
 import { sql, leaveSummary, rowDate, setting } from './db.ts';
 import { asDate, canViewAll, monthBounds, monthNow, shiftMonth, today, validMonth, type User } from './utils.ts';
-import { scanWorkDate } from './schedule.ts';
+import { scanWorkDate, scheduleFor } from './schedule.ts';
 
 export async function canApprove(user: User) {
   const mode = await setting('approver_role');
@@ -12,9 +12,9 @@ export async function dashboard(user: User, monthInput?: unknown) {
   const month = validMonth(monthInput || monthNow());
   const bounds = monthBounds(month), staffOnly = !canViewAll(user);
   const staff = staffOnly
-    ? await sql`select id,name,position from dental_hr.users
+    ? await sql`select id,name,position,status,work_start,work_end,work_days from dental_hr.users
       where status<>'resigned' and id=${user.id} order by name`
-    : await sql`select id,name,position from dental_hr.users
+    : await sql`select id,name,position,status,work_start,work_end,work_days from dental_hr.users
       where status<>'resigned' order by role,name`;
   const leaves = await Promise.all(staff.map(async (row: any) => ({
     id: Number(row.id), name: row.name, position: row.position,
@@ -94,6 +94,34 @@ export async function dashboard(user: User, monthInput?: unknown) {
   const scanDate = (await scanWorkDate(user)).date;
   const myToday = await sql`select * from dental_hr.attendance where user_id=${user.id}
     and work_date=${scanDate}`;
+  const todayDate = today();
+  const todayAttendance = staffOnly ? null : await Promise.all(staff.map(async (member: any) => {
+    const memberUser = { ...user, id:Number(member.id), work_start:member.work_start,
+      work_end:member.work_end, work_days:member.work_days };
+    const schedule = await scheduleFor(memberUser,todayDate);
+    const records = await sql`select actual_in,actual_out,late_minutes from dental_hr.attendance
+      where user_id=${member.id} and work_date=${todayDate}`;
+    const record = records[0];
+    return {
+      user_id:Number(member.id),name:member.name,position:member.position,
+      scheduled_start:schedule.work_start,scheduled_end:schedule.work_end,
+      in_at:record?.actual_in ?? null,out_at:record?.actual_out ?? null,
+      actual_in:record?.actual_in ?? null,actual_out:record?.actual_out ?? null,
+      late_minutes:Number(record?.late_minutes ?? 0),
+      status:member.status==='leave'||!schedule.is_workday?'off':
+        Number(record?.late_minutes ?? 0)>0?'late':
+        record?.actual_out?'out':record?.actual_in?'in':'missing',
+    };
+  }));
+  const pendingCompTime = staffOnly
+    ? await sql`select r.*,u.name from dental_hr.comp_time_requests r
+      join dental_hr.users u on u.id=r.user_id
+      where r.user_id=${user.id} and r.status='pending' and r.work_date>=${todayDate}
+      order by r.work_date,r.id`
+    : await sql`select r.*,u.name from dental_hr.comp_time_requests r
+      join dental_hr.users u on u.id=r.user_id
+      where r.status='pending' and r.work_date>=${todayDate}
+      order by r.work_date,r.id`;
   return {
     month, prevMonth: shiftMonth(month,-1), today: today(), canApprove: await canApprove(user),
     leaves,
@@ -105,8 +133,10 @@ export async function dashboard(user: User, monthInput?: unknown) {
       leave: pendingLeave.map((row: any) => rowDate(row,'start_date','end_date')),
       overtime: pendingOt.map((row: any) => rowDate(row,'work_date')),
       late: pendingLate.map((row: any) => rowDate(row,'work_date')),
+      compTime: pendingCompTime.map((row: any) => rowDate(row,'work_date')),
     },
     myToday: myToday[0] ? rowDate(myToday[0],'work_date') : null,
+    todayAttendance,
   };
 }
 

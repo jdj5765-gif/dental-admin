@@ -9,8 +9,11 @@ import {
   checkIn, checkOut, createScannerSession, getBadge, listAttendance, logoutScanner,
   revokeScanners, rotateBadge, scanAttendance, upsertAttendance,
 } from './attendance.ts';
-import { cancelRequest, createLeave, createOvertime, decide, listLeave, listOvertime } from './leave.ts';
+import { cancelRequest, createLeave, createOvertime, decide, listLeave,
+  listOvertime, qualifyRecordedOvertime } from './leave.ts';
 import { decideLateReview, listLateReviews } from './late.ts';
+import { cancelCompTime, confirmCompTimePolicy, createCompTime,
+  decideCompTime, getCompTime } from './comp_time.ts';
 import { confirmHolidayYear, holidayYear, importKasiHolidays } from './holidays.ts';
 import {
   auditLog, clinicHours, deleteHoliday, deleteOverride, getSchedule, getSettings,
@@ -89,6 +92,9 @@ async function route(req: Request, url: URL) {
     case 'POST /api/leave': return createLeave(user,input);
     case 'GET /api/overtime': return listOvertime(user,url.searchParams);
     case 'POST /api/overtime': return createOvertime(user,input);
+    case 'GET /api/comp-time': return getCompTime(user,url.searchParams);
+    case 'POST /api/comp-time': return createCompTime(user,input);
+    case 'PUT /api/comp-time/policy': return confirmCompTimePolicy(user,input);
     case 'GET /api/late-reviews': return listLateReviews(user,url.searchParams);
     case 'GET /api/attendance': return listAttendance(user,url.searchParams);
     case 'POST /api/attendance': return upsertAttendance(user,input);
@@ -139,9 +145,15 @@ async function route(req: Request, url: URL) {
       segments.length === 4 && method === 'POST') {
     if (segments[3] === 'decide') return decide(user,segments[1],id,input);
     if (segments[3] === 'cancel') return cancelRequest(user,segments[1],id);
+    if (segments[1] === 'overtime' && segments[3] === 'qualify')
+      return qualifyRecordedOvertime(user,id,input);
   }
   if (segments[1] === 'late-reviews' && id && segments[3] === 'decide' &&
       segments.length === 4 && method === 'POST') return decideLateReview(user,id,input);
+  if (segments[1] === 'comp-time' && id && segments.length === 4 && method === 'POST') {
+    if (segments[3] === 'decide') return decideCompTime(user,id,input);
+    if (segments[3] === 'cancel') return cancelCompTime(user,id);
+  }
   throw new HttpError(404, '없는 경로입니다.');
 }
 Deno.serve(async (req: Request) => {

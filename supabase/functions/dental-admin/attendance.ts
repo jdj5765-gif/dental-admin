@@ -4,6 +4,7 @@ import { hashToken, newToken } from './auth.ts';
 import { lateMinutes, requireStaffSchedule, scanWorkDate, scheduleFor, scheduledStartAt } from './schedule.ts';
 import { syncQrOvertime } from './leave.ts';
 import { syncLateReview } from './late.ts';
+import { syncCompTimeUse } from './comp_time.ts';
 import { requireHolidayYear } from './holidays.ts';
 import { lateCalculationChanged, manualAttendanceTimes } from './reconcile.ts';
 import {
@@ -116,6 +117,7 @@ export async function scanAttendance(scannerToken: string, input: any) {
       await tx`update dental_hr.attendance set actual_out=${stamp.time},
         actual_out_at=${now.toISOString()} where id=${record.id}`;
       await syncQrOvertime(tx,target,date,schedule,now);
+      await syncCompTimeUse(tx,target,date,now);
     }
     await tx`insert into dental_hr.attendance_scans
       (user_id,scanner_token_hash,action,scanned_at)
@@ -179,6 +181,7 @@ export async function checkOut(actor: User) {
         and actual_in is not null and actual_out is null returning id`;
     if (!rows[0]) bad('출근 기록이 없거나 이미 퇴근했습니다.');
     await syncQrOvertime(tx,actor,date,schedule,now);
+    await syncCompTimeUse(tx,actor,date,now);
     await audit(tx,actor,'attendance.checkout','attendance',date,stamp.time);
   });
   return {ok:true,time:stamp.time};
@@ -230,6 +233,7 @@ export async function upsertAttendance(actor: User,input: any) {
     if (lateReviewReset) await audit(tx,actor,'late.review-reset','attendance',Number(saved[0].id),
       `${target!.name} ${date} 이전 상태 ${priorReview.status}`);
     const overtime=await syncQrOvertime(tx,target!,date,schedule,actualOutAt);
+    await syncCompTimeUse(tx,target!,date,actualOutAt);
     await audit(tx,actor,'attendance.edit','attendance',`${target!.name}/${date}`,
       `${actualIn||'-'}~${actualOut||'-'} 지각 ${late}분`);
     return {lateReviewReset,overtimeReviewReset:overtime.reviewReset};

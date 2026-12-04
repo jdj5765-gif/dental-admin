@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test tests/*.test.js",
-    "test:edge": "npx --yes deno test --quiet --allow-read --config supabase/functions/dental-admin/deno.json supabase/functions/dental-admin/kasi_test.ts supabase/functions/dental-admin/policy_test.ts supabase/migrations/initial_hr_test.ts",
+    "test:edge": "npx --yes deno test --quiet --allow-read --config supabase/functions/dental-admin/deno.json supabase/functions/dental-admin/kasi_test.ts supabase/functions/dental-admin/policy_test.ts supabase/functions/dental-admin/comp_time_test.ts supabase/migrations/initial_hr_test.ts supabase/migrations/comp_time_test.ts",
     "demo": "node seed-demo.js",
     "clear": "node clear-demo.js",
     "reset": "node reset-demo.js"
