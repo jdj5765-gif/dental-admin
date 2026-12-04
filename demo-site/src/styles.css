@@ -93,6 +93,20 @@ h1, h2, h3 { letter-spacing: -.035em; }
 .card-sub { margin-bottom: 16px; color: var(--muted); font-size: 14px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
 .card-head h2 { margin: 0; }
+.demo-actions, .demo-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.demo-toolbar { justify-content: flex-end; margin-bottom: 16px; }
+.demo-action { border: 1px solid #b6c8f3; background: #eef3ff; color: var(--brand); padding: 8px 12px; border-radius: 9px; font-size: 14px; font-weight: 750; white-space: nowrap; }
+.demo-action:hover { background: #dfe9ff; }
+.demo-modal-overlay { position: fixed; z-index: 100; inset: 0; background: #151b2b88; display: grid; place-items: center; padding: 20px; }
+.demo-modal { width: min(100%, 560px); max-height: min(90vh, 850px); overflow: auto; background: #fff; border-radius: 18px; padding: 24px; box-shadow: 0 22px 60px #151b2b44; }
+.demo-close { border: 0; background: transparent; font-size: 28px; line-height: 1; color: var(--muted); }
+.demo-form { display: grid; gap: 12px; }
+.demo-field { display: grid; gap: 5px; font-size: 14px; font-weight: 700; }
+.demo-field input, .demo-field select, .demo-weekday input[type="time"] { width: 100%; border: 1px solid #cbd0da; border-radius: 9px; background: #fff; padding: 9px 11px; }
+.demo-form-help { color: var(--muted); font-size: 14px; }
+.demo-weekday { display: grid; grid-template-columns: 90px 1fr 1fr; align-items: center; gap: 8px; }
+.demo-save-message { padding: 10px 12px; border-radius: 9px; background: #eef3ff; color: var(--brand); font-weight: 750; }
+.demo-submit { background: var(--brand); color: #fff; }
 .card + .card, .grid + .card, .card + .grid { margin-top: 16px; }
 .table-wrap { width: 100%; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }

@@ -64,6 +64,7 @@ const status = (label) => {
 const pageHead = (title, desc) => `<div class="page-heading"><div><h1>${title}</h1>${desc ? `<p>${desc}</p>` : ''}</div><span class="date-badge">예시 기준일 ${SAMPLE_DATE}</span></div>`;
 const metric = (label, value, foot = '') => `<div class="metric"><span class="label">${label}</span><strong>${value}</strong><span class="foot">${foot}</span></div>`;
 const table = (heads, rows) => `<div class="table-wrap"><table><thead><tr>${heads.map((item) => `<th scope="col">${item}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+const demoButton = (label, action, id = '') => `<button type="button" class="demo-action" data-demo-action="${action}" ${id ? `data-staff-id="${id}"` : ''}>${label}</button>`;
 
 function dashboard() {
   const shownAttendance = ownRows(attendance.filter((row) => row.date === '12.04'));
@@ -89,12 +90,13 @@ function dashboard() {
 
 function staffPage() {
   const visible = demoRole === 'staff' ? [viewer()] : staff;
+  const canEdit = (person) => demoRole === 'owner' || (demoRole === 'manager' && person.role === '직원');
   const cards = demoRole === 'staff'
     ? `${metric('내 권한', '직원', '본인 기록만 조회')}${metric('올해 연차', `${viewer().total}일`, '지급 예시')}${metric('사용 연차', `${viewer().used}일`, '승인된 사용')}${metric('잔여 연차', `${viewer().total - viewer().used}일`, '신청 중 별도')}`
     : `${metric('대표원장', '1명', '최종 확인 및 전체 관리')}${metric('실장', '1명', '1차 확인 및 직원 관리')}${metric('직원', '4명', '본인 기록·QR 조회')}`;
   return `${pageHead('직원', '')}
     <div class="grid metrics">${cards}</div>
-    <div class="card"><div class="card-head"><h2>${demoRole === 'staff' ? '내 정보' : '직원 목록'}</h2><span class="pill blue">가짜 계정 ${visible.length}명</span></div>${table(['이름', '권한', '직책', '입사일', '2026년 연차', '근무표'], visible.map((s) => `<tr><td class="name">${esc(s.name)}</td><td>${esc(s.role)}</td><td>${esc(s.position)}</td><td>${s.hire}</td><td>${s.role === '대표원장' ? '관리 전용' : `${s.total - s.used}일 남음`}</td><td>${s.role === '대표원장' ? '관리 전용' : status('설정됨')}</td></tr>`))}</div>
+    <div class="card"><div class="card-head"><h2>${demoRole === 'staff' ? '내 정보' : '직원 목록'}</h2>${demoRole === 'staff' ? '<span class="pill blue">가짜 계정 1명</span>' : `<div class="demo-actions">${demoButton('＋ 직원 등록', 'add-staff')}<span class="pill blue">가짜 계정 ${visible.length}명</span></div>`}</div>${table(['이름', '권한', '직책', '입사일', '2026년 연차', '근무표', ...(demoRole === 'staff' ? [] : ['관리'])], visible.map((s) => `<tr><td class="name">${esc(s.name)}</td><td>${esc(s.role)}</td><td>${esc(s.position)}</td><td>${s.hire}</td><td>${s.role === '대표원장' ? '관리 전용' : `${s.total - s.used}일 남음`}</td><td>${s.role === '대표원장' ? '관리 전용' : status('설정됨')}</td>${demoRole === 'staff' ? '' : `<td><div class="demo-actions">${canEdit(s) ? demoButton('정보 수정', 'edit-staff', s.id) : ''}${canEdit(s) && s.role !== '대표원장' ? demoButton('요일 근무표', 'weekly', s.id) : ''}</div></td>`}</tr>`))}</div>
     <div class="card"><h2>권한 안내</h2><p class="card-sub">${demoRole === 'owner' ? '대표원장은 직원 전체 정보와 최종 승인 권한을 갖습니다.' : demoRole === 'manager' ? '실장은 직원 전체를 조회하고 직원의 지각·초과근무를 먼저 확인합니다.' : '직원은 본인 기록만 조회하고 자신의 QR을 사용합니다.'}</p><div class="note">${demoRole === 'staff' ? '다른 직원의 근태와 연차 정보는 이 화면에 표시되지 않습니다.' : '출퇴근 기록 수정은 대표원장과 실장만 가능합니다. 대표원장 계정은 근태 관리에서 제외됩니다.'}</div></div>`;
 }
 
@@ -133,6 +135,7 @@ function attendancePage() {
 
 function schedulePage() {
   return `${pageHead('근무표 · 휴진일', '병원 진료시간과 직원별 근무시간은 별도로 관리합니다.')}
+    ${demoRole === 'staff' ? '' : `<div class="demo-toolbar">${demoButton('휴무일 등록', 'add-holiday')}${demoButton('직원별 일정 등록', 'add-date-schedule')}</div>`}
     <div class="grid two"><div class="card"><div class="card-head"><h2>병원 진료시간</h2><span class="pill blue">제공해주신 기준</span></div>${table(['요일', '진료 시작', '진료 종료', '점심', '구분'], clinicHours.map((r) => `<tr><td class="name">${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${status(r[4])}</td></tr>`))}</div>
     <div class="card"><h2>공휴일·휴진일</h2><p class="card-sub">한국 공휴일을 초안으로 불러오고 매년 확인합니다.</p>${table(['날짜', '휴진 사유', '확인'], [
       '<tr><td>2026.12.25</td><td class="name">크리스마스</td><td><span class="pill green">연도 확인 완료</span></td></tr>',
@@ -143,6 +146,45 @@ function schedulePage() {
 
 const pages = { dashboard, staff: staffPage, leave: leavePage, overtime: overtimePage, attendance: attendancePage, schedule: schedulePage };
 let activePage = 'dashboard';
+function showDemoForm(action, staffId, trigger) {
+  if (demoRole === 'staff') return;
+  const person = staff.find((item) => item.id === staffId);
+  const field = (label, name, value = '', type = 'text', required = false) => `<label class="demo-field"><span>${label}</span><input name="${name}" type="${type}" value="${esc(value)}" ${required ? 'required' : ''} /></label>`;
+  let title, fields;
+  if (action === 'add-staff' || action === 'edit-staff') {
+    if (action === 'edit-staff' && (!person || (demoRole === 'manager' && person.role !== '직원'))) return;
+    title = action === 'add-staff' ? '직원 등록 예시' : `${person.name} 정보 수정 예시`;
+    fields = `${action === 'add-staff' ? `${field('로그인 아이디', 'username', '', 'text', true)}${field('초기 비밀번호', 'password', '', 'password', true)}` : ''}
+      ${field('이름', 'name', person?.name || '', 'text', true)}${field('직책', 'position', person?.position || '')}
+      <label class="demo-field"><span>권한</span><select name="role">${(demoRole === 'owner' ? ['대표원장', '실장', '직원'] : ['직원']).map((role) => `<option ${person?.role === role || !person && role === '직원' ? 'selected' : ''}>${role}</option>`).join('')}</select></label>
+      ${field('입사일', 'hire_date', person?.hire || SAMPLE_DATE, 'date', true)}`;
+  } else if (action === 'weekly' && person && person.role !== '대표원장' && (demoRole === 'owner' || person.role === '직원')) {
+    title = `${person.name} 요일 근무표 예시`;
+    fields = `<p class="demo-form-help">근무 요일을 선택하고 실제 출퇴근 시간을 입력하세요.</p>${['월', '화', '수', '목', '금', '토', '일'].map((day, i) => `<div class="demo-weekday"><label><input type="checkbox" name="day-${i}" ${i < 5 ? 'checked' : ''} /> ${day}요일</label><input aria-label="${day}요일 출근" type="time" value="10:00" /><input aria-label="${day}요일 퇴근" type="time" value="19:00" /></div>`).join('')}`;
+  } else if (action === 'add-holiday') {
+    title = '휴무일 등록 예시';
+    fields = `${field('날짜', 'date', SAMPLE_DATE, 'date', true)}${field('휴무 사유', 'name', '', 'text', true)}${field('메모', 'note')}`;
+  } else if (action === 'add-date-schedule') {
+    title = '직원별 일정 등록 예시';
+    const eligible = staff.filter((item) => item.role === '직원' || (demoRole === 'owner' && item.role === '실장'));
+    fields = `${field('날짜', 'date', SAMPLE_DATE, 'date', true)}<label class="demo-field"><span>직원</span><select name="staff">${eligible.map((item) => `<option>${esc(item.name)}</option>`).join('')}</select></label><label class="demo-field"><span>근무 여부</span><select name="is_workday"><option>근무</option><option>휴무</option></select></label>${field('출근', 'start', '10:00', 'time', true)}${field('퇴근', 'end', '19:00', 'time', true)}`;
+  } else return;
+  const overlay = document.createElement('div');
+  overlay.className = 'demo-modal-overlay';
+  overlay.innerHTML = `<div class="demo-modal" role="dialog" aria-modal="true" aria-labelledby="demo-modal-title"><div class="card-head"><h2 id="demo-modal-title">${esc(title)}</h2><button type="button" class="demo-close" aria-label="닫기">×</button></div><p class="demo-form-help">가짜 정보로 입력해 보세요. 이 데모에서는 저장되지 않습니다.</p><form class="demo-form">${fields}<p class="demo-save-message" role="status" hidden></p><div class="demo-actions"><button type="button" class="demo-action demo-cancel">닫기</button><button type="submit" class="demo-action demo-submit">저장</button></div></form></div>`;
+  document.body.append(overlay);
+  const close = () => { overlay.remove(); if (trigger?.isConnected) trigger.focus(); };
+  overlay.querySelector('.demo-close').onclick = overlay.querySelector('.demo-cancel').onclick = close;
+  overlay.addEventListener('click', (event) => { if (event.target === overlay) close(); });
+  overlay.addEventListener('keydown', (event) => { if (event.key === 'Escape') close(); });
+  overlay.querySelector('form').onsubmit = (event) => {
+    event.preventDefault();
+    const message = overlay.querySelector('.demo-save-message');
+    message.textContent = '읽기 전용 데모라 저장되지 않습니다.';
+    message.hidden = false;
+  };
+  overlay.querySelector('input, select')?.focus();
+}
 function render() {
   $('#demo-role').value = demoRole;
   $('#demo-identity').textContent = `${ROLE_LABEL[demoRole]} 화면`;
@@ -201,6 +243,10 @@ $('#content').addEventListener('change', (event) => {
     selectedStaffId = Number(event.target.value);
     render();
   }
+});
+$('#content').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-demo-action]');
+  if (button) showDemoForm(button.dataset.demoAction, Number(button.dataset.staffId), button);
 });
 $('#logout').addEventListener('click', () => {
   sessionStorage.removeItem(DEMO_KEY);
