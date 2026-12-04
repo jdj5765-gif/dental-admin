@@ -346,6 +346,14 @@ if (!usersSchema.includes("'director'")) {
   if (violations.length) throw new Error('사용자 권한 마이그레이션 후 외래 키 검사에 실패했습니다.');
 }
 
+// 기존 원장 기록은 보존하면서 새 원장 계정과 권한 변경만 막는다.
+db.exec(`CREATE TRIGGER IF NOT EXISTS users_reject_new_director_insert
+  BEFORE INSERT ON users WHEN NEW.role='director'
+  BEGIN SELECT RAISE(ABORT, '원장 권한은 더 이상 사용할 수 없습니다.'); END;
+  CREATE TRIGGER IF NOT EXISTS users_reject_new_director_update
+  BEFORE UPDATE OF role ON users WHEN NEW.role='director' AND OLD.role<>'director'
+  BEGIN SELECT RAISE(ABORT, '원장 권한은 더 이상 사용할 수 없습니다.'); END;`);
+
 // 기존 설치본의 과거 연차 지급일수를 연도별로 보존하되, 관리자가 확인하기 전에는 사용하지 않는다.
 if (!hadLeaveEntitlements) {
   const year = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', year: 'numeric' })

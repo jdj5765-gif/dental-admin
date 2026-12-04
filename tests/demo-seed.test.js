@@ -23,7 +23,7 @@ test('fresh demo seed creates only fake HR data and repeat start preserves it', 
   const first = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
   assert.ok(first >= 5);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM patient_stats').get().n, 0);
-  assert.ok(db.prepare("SELECT 1 FROM users WHERE username='demo_view' AND role='director'").get());
+  assert.ok(db.prepare("SELECT 1 FROM users WHERE username='demo_view' AND role='staff'").get());
   db.close();
   execFileSync(process.execPath, [script], { env });
   const after = new DatabaseSync(dbPath);

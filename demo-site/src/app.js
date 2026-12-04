@@ -5,7 +5,7 @@ const SAMPLE_DATE = '2026-12-04';
 const DEMO_KEY = 'doctor-bae-fake-demo-session';
 const staff = [
   { id: 1, name: '김가람', role: '대표원장', position: '대표원장', hire: '2021-03-02', total: 20, used: 6, pending: 1, schedule: '월·목 10:00–21:00 / 화·수 10:00–19:00 / 금 10:00–18:30' },
-  { id: 2, name: '박지윤', role: '원장', position: '원장', hire: '2023-05-15', total: 15, used: 4, pending: 0, schedule: '월·수·금 10:00–18:30 / 토 09:30–14:00' },
+  { id: 2, name: '박지윤', role: '직원', position: '치과위생사', hire: '2023-05-15', total: 15, used: 4, pending: 0, schedule: '월·수·금 10:00–18:30 / 토 09:30–14:00' },
   { id: 3, name: '이서연', role: '실장', position: '실장', hire: '2022-01-03', total: 17, used: 3.5, pending: 0.5, schedule: '월·목 10:00–21:00 / 화·수·금 10:00–19:00' },
   { id: 4, name: '한도윤', role: '직원', position: '치과위생사', hire: '2024-09-02', total: 15, used: 7, pending: 2, schedule: '월·화·목 10:00–19:00 / 금 10:00–18:30 / 토 09:30–14:00' },
   { id: 5, name: '윤서아', role: '직원', position: '데스크', hire: '2025-02-10', total: 15, used: 2, pending: 0, schedule: '화·수·목 10:00–19:00 / 금 10:00–18:30 / 토 09:30–14:00' },
@@ -63,7 +63,7 @@ function dashboard() {
   const pending = overtime.filter((r) => r.status.includes('대기')).length + lateReviews.filter((r) => r.status.includes('대기')).length;
   return `${pageHead('대시보드', '직원 근무와 승인 흐름을 한눈에 확인합니다.')}
     <div class="hero"><div><span class="smallcaps">2026년 12월 · 인사관리</span><h2>오늘의 출퇴근 현황</h2><p>QR 태그로 기록된 가짜 예시 현황입니다.</p></div><div class="hero-value">4 / 6<small>직원 출근 기록</small></div></div>
-    <div class="grid metrics">${metric('재직 직원', '6명', '대표원장 1 · 실장 1 · 원장 1 · 직원 3')}${metric('이번 달 지각', '3건', '최종 확인 1 · 확인 대기 2')}${metric('초과근무', '3시간 25분', '확정·기록만 포함')}${metric('확인 대기', `${pending}건`, '초과근무와 지각')}</div>
+    <div class="grid metrics">${metric('재직 직원', '6명', '대표원장 1 · 실장 1 · 직원 4')}${metric('이번 달 지각', '3건', '최종 확인 1 · 확인 대기 2')}${metric('초과근무', '3시간 25분', '확정·기록만 포함')}${metric('확인 대기', `${pending}건`, '초과근무와 지각')}</div>
     <div class="grid two"><div class="card"><div class="card-head"><h2>오늘 출퇴근</h2>${status('QR 기록 예시')}</div>${table(['직원', '출근', '퇴근', '상태'], attendance.filter((r) => r.date === '12.04').map((r) => `<tr><td class="name">${esc(r.name)}</td><td>${r.in}</td><td>${r.out}</td><td>${status(r.status)}</td></tr>`))}</div>
     <div class="card"><div class="card-head"><h2>확인 대기</h2><span class="pill amber">${pending}건</span></div>${table(['구분', '직원', '날짜', '단계'], [
       ...overtime.filter((r) => r.status.includes('대기')).map((r) => `<tr><td>초과근무</td><td class="name">${esc(r.name)}</td><td>${r.date}</td><td>${status(r.status)}</td></tr>`),
@@ -74,9 +74,9 @@ function dashboard() {
 
 function staffPage() {
   return `${pageHead('직원', '권한과 직원별 근무표 설정 상태를 확인합니다.')}
-    <div class="grid metrics">${metric('대표원장', '1명', '최종 확인 및 전체 관리')}${metric('실장', '1명', '1차 확인 및 직원 관리')}${metric('원장', '1명', '본인 기록만 조회')}${metric('직원', '3명', '본인 기록·QR 조회')}</div>
+    <div class="grid metrics">${metric('대표원장', '1명', '최종 확인 및 전체 관리')}${metric('실장', '1명', '1차 확인 및 직원 관리')}${metric('직원', '4명', '본인 기록·QR 조회')}</div>
     <div class="card"><div class="card-head"><h2>직원 목록</h2><span class="pill blue">가짜 직원 6명</span></div>${table(['이름', '권한', '직책', '입사일', '2026년 연차', '근무표'], staff.map((s) => `<tr><td class="name">${esc(s.name)}</td><td>${esc(s.role)}</td><td>${esc(s.position)}</td><td>${s.hire}</td><td>${s.total - s.used}일 남음</td><td>${status('설정됨')}</td></tr>`))}</div>
-    <div class="card"><h2>관리자 권한</h2><p class="card-sub">대표원장과 실장만 직원 전체 정보와 관리 메뉴를 봅니다.</p><div class="note">원장과 직원은 자신의 연차·근태·QR만 조회합니다. 출퇴근 기록 수정은 대표원장과 실장만 가능합니다.</div></div>`;
+    <div class="card"><h2>관리자 권한</h2><p class="card-sub">대표원장과 실장만 직원 전체 정보와 관리 메뉴를 봅니다.</p><div class="note">직원은 자신의 연차·근태·QR만 조회합니다. 출퇴근 기록 수정은 대표원장과 실장만 가능합니다.</div></div>`;
 }
 
 let selectedStaffId = 4;

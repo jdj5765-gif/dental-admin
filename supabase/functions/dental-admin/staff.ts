@@ -6,7 +6,7 @@ import {
   today,
 } from './utils.ts';
 
-const roles: Role[] = ['owner', 'director', 'manager', 'staff'];
+const roles: Role[] = ['owner', 'manager', 'staff'];
 const statuses = ['active', 'leave', 'resigned'];
 function workDays(input: unknown): string {
   const values = String(input ?? '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -19,7 +19,8 @@ function staffFields(input: any, defaults?: User) {
   const name = text(input?.name ?? defaults?.name, 50, '이름');
   if (name.length < 2) bad('이름은 2자 이상 입력하세요.');
   const role = String(input?.role ?? defaults?.role ?? 'staff') as Role;
-  if (!roles.includes(role)) bad('올바른 권한을 선택하세요.');
+  if (!roles.includes(role) && !(defaults?.role === 'director' && role === 'director'))
+    bad('올바른 권한을 선택하세요.');
   const status = String(input?.status ?? defaults?.status ?? 'active');
   if (!statuses.includes(status)) bad('올바른 재직 상태를 선택하세요.');
   return {

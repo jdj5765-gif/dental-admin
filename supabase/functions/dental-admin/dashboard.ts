@@ -15,7 +15,7 @@ export async function dashboard(user: User, monthInput?: unknown) {
     ? await sql`select id,name,position,status,work_start,work_end,work_days from dental_hr.users
       where status<>'resigned' and id=${user.id} order by name`
     : await sql`select id,name,position,status,work_start,work_end,work_days from dental_hr.users
-      where status<>'resigned' order by role,name`;
+      where status<>'resigned' and role<>'director' order by role,name`;
   const leaves = await Promise.all(staff.map(async (row: any) => ({
     id: Number(row.id), name: row.name, position: row.position,
     ...await leaveSummary(Number(row.id), month.slice(0,4)),
@@ -28,7 +28,8 @@ export async function dashboard(user: User, monthInput?: unknown) {
     : await sql`select coalesce(sum(minutes),0)::integer as minutes,
       count(*)::integer as count from dental_hr.overtime_requests
       where status in ('approved','recorded') and work_date>=${bounds.start}
-        and work_date<${bounds.end}`;
+        and work_date<${bounds.end} and user_id in
+        (select id from dental_hr.users where role<>'director')`;
   const byUser = staffOnly
     ? await sql`select u.id,u.name,coalesce(sum(o.minutes),0)::integer as minutes
       from dental_hr.users u left join dental_hr.overtime_requests o
@@ -40,7 +41,7 @@ export async function dashboard(user: User, monthInput?: unknown) {
       from dental_hr.users u left join dental_hr.overtime_requests o
         on o.user_id=u.id and o.status in ('approved','recorded')
         and o.work_date>=${bounds.start} and o.work_date<${bounds.end}
-      where u.status<>'resigned' group by u.id order by minutes desc`;
+      where u.status<>'resigned' and u.role<>'director' group by u.id order by minutes desc`;
   const lateAgg = staffOnly
     ? await sql`select count(*)::integer as count,
       coalesce(sum(a.late_minutes),0)::integer as minutes from dental_hr.attendance a
@@ -51,7 +52,8 @@ export async function dashboard(user: User, monthInput?: unknown) {
       coalesce(sum(a.late_minutes),0)::integer as minutes from dental_hr.attendance a
       join dental_hr.late_reviews r on r.attendance_id=a.id
       where a.late_minutes>0 and r.status in ('approved','recorded')
-        and a.work_date>=${bounds.start} and a.work_date<${bounds.end}`;
+        and a.work_date>=${bounds.start} and a.work_date<${bounds.end}
+        and a.user_id in (select id from dental_hr.users where role<>'director')`;
   const lateRows = staffOnly
     ? await sql`select a.*,u.name,r.status as review_status,r.manager_confirmed_at from dental_hr.attendance a
       join dental_hr.users u on u.id=a.user_id
@@ -63,7 +65,7 @@ export async function dashboard(user: User, monthInput?: unknown) {
       join dental_hr.users u on u.id=a.user_id
       join dental_hr.late_reviews r on r.attendance_id=a.id
       where a.late_minutes>0 and a.work_date>=${bounds.start}
-        and a.work_date<${bounds.end}
+        and a.work_date<${bounds.end} and u.role<>'director'
       order by a.work_date desc limit 20`;
   const pendingLeave = staffOnly
     ? await sql`select r.*,u.name from dental_hr.leave_requests r

@@ -88,19 +88,19 @@ function dashboard(user, q) {
   const staffOnly = !canViewAll(user);
 
   const staff = db.prepare(`SELECT ${USER_COLS} FROM users WHERE status!='resigned' ORDER BY role, name`).all();
-  const leaves = (staffOnly ? staff.filter((s) => s.id === user.id) : staff)
+  const leaves = (staffOnly ? staff.filter((s) => s.id === user.id) : staff.filter((s) => s.role !== 'director'))
     .map((s) => ({ id: s.id, name: s.name, position: s.position, ...L.leaveSummary(s.id, month.slice(0, 4)) }));
 
-  const mine = staffOnly ? ` AND user_id=${user.id}` : '';
+  const mine = staffOnly ? ` AND user_id=${user.id}` : ` AND user_id IN (SELECT id FROM users WHERE role!='director')`;
   const overtime = db.prepare(`SELECT COALESCE(SUM(minutes),0) AS m, COUNT(*) AS c
     FROM overtime_requests WHERE status IN ('approved','recorded') AND substr(work_date,1,7)=?${mine}`).get(month);
   const otByUser = db.prepare(`SELECT u.id, u.name, COALESCE(SUM(o.minutes),0) AS minutes
     FROM users u LEFT JOIN overtime_requests o
       ON o.user_id=u.id AND o.status IN ('approved','recorded') AND substr(o.work_date,1,7)=?
-    WHERE u.status!='resigned'${staffOnly ? ` AND u.id=${user.id}` : ''}
+    WHERE u.status!='resigned'${staffOnly ? ` AND u.id=${user.id}` : " AND u.role!='director'"}
     GROUP BY u.id ORDER BY minutes DESC`).all(month);
 
-  const mineA = staffOnly ? ` AND a.user_id=${user.id}` : '';
+  const mineA = staffOnly ? ` AND a.user_id=${user.id}` : ` AND a.user_id IN (SELECT id FROM users WHERE role!='director')`;
   const late = db.prepare(`SELECT COUNT(*) AS c, COALESCE(SUM(a.late_minutes),0) AS m
     FROM attendance a JOIN late_reviews r ON r.attendance_id=a.id
     WHERE a.late_minutes>0 AND a.excused=0 AND r.status IN ('approved','recorded')
@@ -147,7 +147,7 @@ function listStaff(user, q) {
 function createStaff(user, b) {
   if (!isManagerUp(user)) denied();
   const role = String(b.role || 'staff');
-  if (!['owner', 'director', 'manager', 'staff'].includes(role)) bad('올바른 권한을 선택하세요.');
+  if (!['owner', 'manager', 'staff'].includes(role)) bad('올바른 권한을 선택하세요.');
   if (role !== 'staff' && !isOwner(user)) denied();
   if (!b.username || !b.name || !b.hire_date) bad('아이디, 이름, 입사일은 필수입니다.');
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(b.username)) bad('아이디는 영문·숫자·밑줄 3~20자로 입력하세요.');
@@ -359,9 +359,10 @@ function issueBadge(userId) {
 }
 
 function badgeTarget(user, id) {
-  const target = db.prepare('SELECT id,name FROM users WHERE id=?').get(id);
+  const target = db.prepare('SELECT id,name,role FROM users WHERE id=?').get(id);
   if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
   if (!isManagerUp(user) && user.id !== id) denied();
+  if (target.role === 'director') bad('출퇴근 관리 대상이 아닙니다.');
   return target;
 }
 
@@ -452,7 +453,7 @@ function scanAttendance(token, body) {
   if (!/^DBA1\.[A-Za-z0-9_-]{43}$/.test(code)) bad('등록된 직원 QR이 아닙니다.');
   const target = db.prepare(`SELECT u.* FROM attendance_badges b
     JOIN users u ON u.id=b.user_id WHERE b.token=?`).get(code);
-  if (!target || target.status !== 'active') bad('사용할 수 없는 직원 QR입니다.');
+  if (!target || target.status !== 'active' || target.role === 'director') bad('사용할 수 없는 직원 QR입니다.');
 
   const now = new Date();
   const { date, time, schedule, afterMidnight } = attendanceContext(target, now);
@@ -511,7 +512,8 @@ function updateStaff(user, id, b) {
     if (target.role !== 'staff') denied();
     if (b.role !== undefined && b.role !== 'staff') denied();
   }
-  if (b.role !== undefined && !['owner', 'director', 'manager', 'staff'].includes(String(b.role)))
+  if (b.role !== undefined && !['owner', 'manager', 'staff'].includes(String(b.role)) &&
+      !(target.role === 'director' && b.role === 'director'))
     bad('올바른 권한을 선택하세요.');
 
   const fields = ['name', 'role', 'position', 'hire_date', 'status', 'work_start', 'work_end', 'work_days'];
@@ -1130,6 +1132,7 @@ function upsertAttendance(user, b) {
   const uid = Number(b.user_id);
   const target = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
   if (!target) bad('직원을 확인하세요.');
+  if (target.role === 'director') bad('출퇴근 관리 대상이 아닙니다.');
   const date = validDate(b.work_date);
   const schedule = L.effectiveSchedule(target, date);
   const scheduled = b.scheduled_in

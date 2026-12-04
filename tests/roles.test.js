@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 
-test('legacy users migrate and four roles enforce attendance permissions', async (t) => {
+test('legacy users migrate and three roles enforce attendance permissions', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dental-roles-test-'));
   const dbPath = path.join(dir, 'data.db');
   const old = new DatabaseSync(dbPath);
@@ -87,50 +87,58 @@ test('legacy users migrate and four roles enforce attendance permissions', async
     assert.equal(login.status, 200);
     return { id: created.data.id, auth: `Bearer ${login.data.token}` };
   }
-  const director = await create('director_one', 'director');
   const manager = await create('manager_one', 'manager');
   const staff = await create('staff_one', 'staff');
-  assert.ok(director.id > 7);
-  assert.equal((await request('GET', '/api/me', null, director.auth)).data.user.role, 'director');
+  assert.ok(staff.id > 7);
+  assert.equal((await request('GET', '/api/me', null, staff.auth)).data.user.role, 'staff');
+
+  assert.equal((await request('POST', '/api/staff', {
+    username: 'retired_role', name: '기존 원장', role: 'director', hire_date: '2026-01-01',
+    password: 'pass12345', annual_total: 15,
+  }, owner)).status, 400);
+  assert.throws(() => db.prepare(`INSERT INTO users
+    (username,name,role,hire_date,pw_salt,pw_hash) VALUES ('direct_db','기존 원장','director','2026-01-01',?,?)`)
+    .run(salt, hash), /원장 권한/);
 
   assert.equal((await request('POST', '/api/staff', {
     username: 'elevated', name: '가짜 원장', role: 'director', hire_date: '2026-01-01',
-  }, manager.auth)).status, 403);
+  }, manager.auth)).status, 400);
   assert.equal((await request('POST', '/api/staff', {
     username: 'elevated_owner', name: '가짜 대표원장', role: 'owner', hire_date: '2026-01-01',
   }, manager.auth)).status, 403);
-  assert.equal((await request('PUT', `/api/staff/${director.id}`, { role: 'manager' }, manager.auth)).status, 403);
+  assert.equal((await request('PUT', `/api/staff/${staff.id}`, { role: 'manager' }, manager.auth)).status, 403);
+  assert.equal((await request('PUT', `/api/staff/${staff.id}`, { role: 'director' }, owner)).status, 400);
   assert.equal((await request('POST', '/api/staff', {
     username: 'manager_staff', name: '새 직원', role: 'staff', hire_date: '2026-01-01', password: 'staff-test-12345', annual_total: 15,
   }, manager.auth)).status, 200);
   assert.equal((await request('POST', '/api/staff', {
-    username: 'director_staff', name: '새 직원', role: 'staff', hire_date: '2026-01-01',
-  }, director.auth)).status, 403);
+    username: 'staff_creates_staff', name: '새 직원', role: 'staff', hire_date: '2026-01-01',
+  }, staff.auth)).status, 403);
 
   const date = new Date().toLocaleDateString('sv-SE');
   const row = { user_id: staff.id, work_date: date, actual_in: '09:01', actual_out: '18:00' };
-  assert.equal((await request('POST', '/api/attendance', row, director.auth)).status, 403);
-  assert.equal((await request('POST', '/api/attendance/check-in', {}, director.auth)).status, 403);
-  assert.equal((await request('POST', '/api/attendance/check-out', {}, director.auth)).status, 403);
+  assert.equal((await request('POST', '/api/attendance', row, staff.auth)).status, 403);
+  assert.equal((await request('POST', '/api/attendance/check-in', {}, staff.auth)).status, 403);
+  assert.equal((await request('POST', '/api/attendance/check-out', {}, staff.auth)).status, 403);
   assert.equal((await request('POST', '/api/attendance', row, manager.auth)).status, 200);
   assert.equal((await request('POST', '/api/attendance', { ...row, actual_in: '09:02' }, owner)).status, 200);
-  const directorAttendance = await request('GET', `/api/attendance?month=${date.slice(0, 7)}`, null, director.auth);
-  assert.equal(directorAttendance.status, 200);
-  assert.ok(directorAttendance.data.every((r) => r.user_id === director.id));
-  assert.ok((await request('GET', '/api/staff', null, director.auth)).data.every((r) => r.id === director.id));
-  assert.equal((await request('GET', '/api/dashboard', null, director.auth)).status, 200);
-  assert.equal((await request('GET', '/api/leave', null, director.auth)).status, 200);
-  assert.equal((await request('GET', '/api/overtime', null, director.auth)).status, 200);
-  assert.equal((await request('GET', '/api/stats', null, director.auth)).status, 403);
-  assert.equal((await request('GET', '/api/stats/monthly', null, director.auth)).status, 403);
-  assert.equal((await request('GET', '/api/settings', null, director.auth)).status, 403);
-  assert.equal((await request('POST', '/api/stats', { stat_date: date }, director.auth)).status, 403);
-  assert.equal((await request('PUT', '/api/settings', { clinic_name: '변경' }, director.auth)).status, 403);
-  assert.equal((await request('GET', '/api/audit', null, director.auth)).status, 403);
-  assert.equal((await request('POST', '/api/scanner/session', {}, director.auth)).status, 403);
-  assert.equal((await request('GET', '/api/signup-requests', null, director.auth)).status, 403);
-  assert.equal((await request('GET', `/api/staff/${staff.id}/badge`, null, director.auth)).status, 403);
-  assert.equal((await request('GET', `/api/staff/${director.id}/badge`, null, director.auth)).status, 200);
+  const staffAttendance = await request('GET', `/api/attendance?month=${date.slice(0, 7)}`, null, staff.auth);
+  assert.equal(staffAttendance.status, 200);
+  assert.ok(staffAttendance.data.every((r) => r.user_id === staff.id));
+  assert.ok((await request('GET', '/api/staff', null, staff.auth)).data.every((r) => r.id === staff.id));
+  assert.equal((await request('GET', '/api/dashboard', null, staff.auth)).status, 200);
+  assert.equal((await request('GET', '/api/leave', null, staff.auth)).status, 200);
+  assert.equal((await request('GET', '/api/overtime', null, staff.auth)).status, 200);
+  assert.equal((await request('GET', '/api/stats', null, staff.auth)).status, 403);
+  assert.equal((await request('GET', '/api/stats/monthly', null, staff.auth)).status, 403);
+  assert.equal((await request('GET', '/api/settings', null, staff.auth)).status, 403);
+  assert.equal((await request('POST', '/api/stats', { stat_date: date }, staff.auth)).status, 403);
+  assert.equal((await request('PUT', '/api/settings', { clinic_name: '변경' }, staff.auth)).status, 403);
+  assert.equal((await request('GET', '/api/audit', null, staff.auth)).status, 403);
+  assert.equal((await request('POST', '/api/scanner/session', {}, staff.auth)).status, 403);
+  assert.equal((await request('GET', '/api/signup-requests', null, staff.auth)).status, 403);
+  assert.equal((await request('GET', `/api/staff/${manager.id}/badge`, null, staff.auth)).status, 403);
+  assert.equal((await request('GET', `/api/staff/${staff.id}/badge`, null, staff.auth)).status, 200);
 
   assert.equal((await request('PUT', `/api/staff/${manager.id}`, { status: 'resigned' }, owner)).status, 200);
   assert.equal((await request('POST', '/api/attendance', row, manager.auth)).status, 401);

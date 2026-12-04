@@ -13,7 +13,7 @@ Deno.test('forced password change permits self identity and password only',()=>{
     if (beforePasswordChangeAllowed(method,path,id,userId,segments)!==expected)
       throw new Error(`${method} ${path} wrong password gate`);
 });
-Deno.test('director sees own HR data only',()=>{
+Deno.test('legacy director sees own HR data only',()=>{
   const user={id:1,role:'director'} as User;
   if (canViewAll(user)) throw new Error('director got staff-wide access');
   if (!canViewAll({id:2,role:'manager'} as User) ||

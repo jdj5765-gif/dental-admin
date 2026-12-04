@@ -4,6 +4,7 @@ export class HttpError extends Error {
 export const bad = (message: string): never => { throw new HttpError(400, message); };
 export const denied = (): never => { throw new HttpError(403, '권한이 없습니다.'); };
 
+// director remains readable for accounts created before the role was retired.
 export type Role = 'owner' | 'director' | 'manager' | 'staff';
 export type User = {
   id: number; username: string; name: string; role: Role; position: string;

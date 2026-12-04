@@ -36,7 +36,7 @@ db.exec('BEGIN IMMEDIATE');
 try {
   db.prepare(`INSERT OR IGNORE INTO leave_entitlements (user_id,year,days,confirmed_by,confirmed_at)
     VALUES (?,?,?,?,datetime('now','localtime'))`).run(owner.id, year, 15, owner.id);
-  add('demo_view', '데모 원장', 'director', '원장', 15, viewPassword);
+  add('demo_view', '데모 직원', 'staff', '치과위생사', 15, viewPassword);
   add('demo_manager', '김실장', 'manager', '실장');
   const staff = [
     add('demo_hygienist', '이하늘', 'staff', '치과위생사'),

@@ -21,14 +21,14 @@ test('overtime and lateness require manager then owner; own records follow role 
   };
   const manager = create('test_manager', '테스트 실장', 'manager');
   const staff = create('test_staff', '테스트 직원', 'staff');
-  const director = create('test_director', '테스트 원장', 'director');
+  const otherStaff = create('test_other_staff', '다른 직원', 'staff');
   const date = '2026-12-03';
 
   const overtime = A.createOvertime(staff, { work_date: date, start_time: '18:00',
     end_time: '19:30', reason: '마감' });
   assert.equal(overtime.status, 'pending');
   assert.throws(() => A.decide('overtime', owner, overtime.id, { status: 'approved' }), /실장 확인/);
-  assert.throws(() => A.decide('overtime', director, overtime.id, { status: 'approved' }), /권한/);
+  assert.throws(() => A.decide('overtime', otherStaff, overtime.id, { status: 'approved' }), /권한/);
   assert.equal(A.decide('overtime', manager, overtime.id, { status: 'approved' }).status, 'manager_confirmed');
   assert.equal(db.prepare('SELECT status FROM overtime_requests WHERE id=?').get(overtime.id).status, 'pending');
   assert.equal(A.decide('overtime', owner, overtime.id, { status: 'approved' }).status, 'approved');

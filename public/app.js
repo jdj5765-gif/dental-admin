@@ -33,7 +33,7 @@ const num = (n) => Number(n || 0).toLocaleString('ko-KR');
 const hm = (m) => `${Math.floor((m || 0) / 60)}시간 ${(m || 0) % 60}분`;
 const todayStr = koreaDate;
 
-const ROLE_NAME = { owner: '대표원장', director: '원장', manager: '실장', staff: '직원' };
+const ROLE_NAME = { owner: '대표원장', director: '기존 원장 · 근태 관리 제외', manager: '실장', staff: '직원' };
 const canManageClinic = () => S.me && (S.me.role === 'owner' || S.me.role === 'manager');
 const canViewClinic = () => S.me && (S.me.role === 'owner' || S.me.role === 'manager');
 const isDemoViewer = () => S.me && S.me.username === 'demo_view';
@@ -551,10 +551,10 @@ const PAGES = {
           <td>${u.hire_date}</td>
           <td>${tenure(u.hire_date)}</td>
           <td>${u.status === 'active' ? '재직' : `<span class="tag canceled">${WORK_STATUS[u.status]}</span>`}</td>
-          <td>${u.schedule_configured ? '<span class="tag approved">설정 완료</span>' : '<span class="tag canceled">설정 필요 · QR 대기</span>'}</td>
+          <td>${u.role === 'director' ? '근태 관리 제외' : u.schedule_configured ? '<span class="tag approved">설정 완료</span>' : '<span class="tag canceled">설정 필요 · QR 대기</span>'}</td>
           <td class="num">${u.leave.confirmed ? `${u.leave.remain} / ${u.leave.total}일` : '<span class="tag canceled">올해 지급 확인 필요</span>'}</td>
           <td class="num">
-            ${!isDemoViewer() && u.status === 'active' && (canManage || u.id === S.me.id) ? `<button class="btn ghost sm" data-badge="${u.id}">출퇴근 QR</button>` : ''}
+            ${!isDemoViewer() && u.role !== 'director' && u.status === 'active' && (canManage || u.id === S.me.id) ? `<button class="btn ghost sm" data-badge="${u.id}">출퇴근 QR</button>` : ''}
             ${canEdit(u) ? `<button class="btn ghost sm" data-edit="${u.id}">수정</button>` : ''}
             ${canEdit(u) ? `<button class="btn ghost sm" data-weekly="${u.id}">요일 근무표</button>` : ''}
             ${canEdit(u) ? `<button class="btn ghost sm" data-entitlement="${u.id}">연차 지급</button>` : ''}
@@ -1089,7 +1089,6 @@ const PAGES = {
           <thead><tr><th>역할</th><th>권한 범위</th></tr></thead>
           <tbody>
             <tr><td><span class="tag owner">대표원장</span></td><td>전체 조회, 승인, 직원·설정·출퇴근 수정</td></tr>
-            <tr><td><span class="tag director">원장</span></td><td>본인 인사·근태 기록 조회, 본인 신청·QR 사용 (수정·승인 권한 없음)</td></tr>
             <tr><td><span class="tag manager">실장</span></td><td>직원 계정 관리, 출퇴근·환자 지표 수정, 설정된 범위에서 승인</td></tr>
             <tr><td><span class="tag staff">직원</span></td><td>본인 근태 조회, 개인 QR 출퇴근 기록, 연차·초과근무 신청</td></tr>
           </tbody>
@@ -1236,7 +1235,7 @@ async function weeklyScheduleForm(u) {
 function staffForm(u) {
   const isOwner = S.me.role === 'owner';
   const days = String(u ? u.work_days : S.settings.work_days || '1,2,3,4,5').split(',').map((s) => s.trim());
-  const roles = isOwner ? ['owner', 'director', 'manager', 'staff'] : ['staff'];
+  const roles = isOwner ? [...(u?.role === 'director' ? ['director'] : []), 'owner', 'manager', 'staff'] : ['staff'];
 
   modal(u ? `${u.name} 정보 수정` : '직원 등록', `
     ${u ? '' : `
@@ -1251,7 +1250,7 @@ function staffForm(u) {
       <label class="field"><span>이름</span><input name="name" value="${u ? esc(u.name) : ''}" required placeholder="예: 홍길동" /></label>
       <label class="field"><span>직책</span><input name="position" value="${u ? esc(u.position) : ''}" placeholder="치과위생사 / 간호조무사 / 데스크" list="posList" />
         <datalist id="posList">
-          <option value="대표원장"></option><option value="원장"></option><option value="실장"></option>
+          <option value="대표원장"></option><option value="실장"></option>
           <option value="치과위생사"></option><option value="간호조무사"></option><option value="데스크"></option><option value="치과기공사"></option>
         </datalist>
       </label>

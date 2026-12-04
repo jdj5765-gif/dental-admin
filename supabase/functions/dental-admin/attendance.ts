@@ -14,6 +14,7 @@ import {
 
 function badgeAccess(actor: User, target: User) {
   if (!managerUp(actor) && actor.id !== target.id) denied();
+  if (target.role === 'director') bad('출퇴근 관리 대상이 아닙니다.');
 }
 export async function getBadge(actor: User, idInput: unknown) {
   const id = numberId(idInput), target = await getUser(id);
@@ -81,7 +82,8 @@ export async function scanAttendance(scannerToken: string, input: any) {
   return sql.begin(async (tx: any) => {
     const targets = await tx`select u.* from dental_hr.attendance_badges b
       join dental_hr.users u on u.id=b.user_id where b.token=${code} for update of u`;
-    if (!targets[0] || targets[0].status !== 'active') bad('사용할 수 없는 직원 QR입니다.');
+    if (!targets[0] || targets[0].status !== 'active' || targets[0].role === 'director')
+      bad('사용할 수 없는 직원 QR입니다.');
     const target = userPublic(targets[0]);
     const recent = await tx`select scanned_at from dental_hr.attendance_scans
       where user_id=${target.id} order by id desc limit 1`;
@@ -191,6 +193,7 @@ export async function upsertAttendance(actor: User,input: any) {
   if (!managerUp(actor)) denied();
   const id=numberId(input?.user_id), target=await getUser(id);
   if (!target) bad('직원과 날짜를 확인하세요.');
+  if (target!.role === 'director') bad('출퇴근 관리 대상이 아닙니다.');
   const date=validDate(input?.work_date), schedule=await scheduleFor(target!,date);
   await requireStaffSchedule(target!,schedule);
   const scheduled=validTime(input?.scheduled_in || schedule.work_start || target!.work_start);
