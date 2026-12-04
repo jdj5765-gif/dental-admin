@@ -99,7 +99,7 @@ function renderLogin(message = '') {
         <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
         <button class="btn" style="width:100%;margin-top:4px">로그인</button>
         <button class="auth-switch" id="showSignup" type="button">직원 회원가입</button>
-        <p class="auth-help">직원 가입 신청은 대표원장 또는 실장 승인 후 사용할 수 있습니다.</p>
+        <p class="auth-help">직원 가입 신청은<br />대표원장 또는 실장 승인 후 사용할 수 있습니다.</p>
       </form>
     </div>`;
   $('#showSignup').onclick = renderSignup;
