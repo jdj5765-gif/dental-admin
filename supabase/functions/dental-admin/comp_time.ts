@@ -208,12 +208,18 @@ export async function decideCompTime(actor: User, idInput: unknown, input: any) 
 export async function cancelCompTime(actor: User, idInput: unknown) {
   const id=numberId(idInput);
   return sql.begin(async (tx: any) => {
+    const target=await tx`select user_id from dental_hr.comp_time_requests where id=${id}`;
+    if (!target[0]) throw new HttpError(404,'조기퇴근 신청이 없습니다.');
+    await tx`select id from dental_hr.users where id=${target[0].user_id} for update`;
     const rows=await tx`select * from dental_hr.comp_time_requests where id=${id} for update`;
     const row=rows[0];
     if (!row) throw new HttpError(404,'조기퇴근 신청이 없습니다.');
     if (Number(row.user_id)!==actor.id && !owner(actor)) denied();
     if (row.status!=='pending' && row.status!=='approved') bad('취소할 수 없는 신청입니다.');
-    if (row.actual_out_at) bad('퇴근이 기록되어 취소할 수 없습니다.');
+    const attendance=await tx`select actual_out from dental_hr.attendance
+      where user_id=${row.user_id} and work_date=${row.work_date}`;
+    if (row.actual_out_at || attendance[0]?.actual_out)
+      bad('퇴근이 기록되어 취소할 수 없습니다.');
     await tx`update dental_hr.comp_time_requests set status='canceled' where id=${id}`;
     await audit(tx,actor,'comp-time.cancel','comp-time',id);
     return {ok:true};

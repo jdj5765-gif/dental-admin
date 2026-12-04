@@ -9,6 +9,13 @@ import {
 } from './utils.ts';
 
 const leaveTypes = ['annual','half_am','half_pm','hourly'];
+async function requireNoCompTimeOverlap(db: any, userId: number,
+  start: string, end: string) {
+  const rows=await db`select work_date from dental_hr.comp_time_requests
+    where user_id=${userId} and work_date between ${start}::date and ${end}::date
+      and status in ('pending','approved','consumed') limit 1`;
+  if (rows[0]) bad(`${asDate(rows[0].work_date)}에 조기퇴근 신청 또는 사용 기록이 있어 연차와 중복할 수 없습니다.`);
+}
 async function qualifiedOvertimeMinutes(tx: any, row: any, value: unknown): Promise<number> {
   if (value===undefined || value===null || value==='')
     bad('대표원장이 보상휴가 대상 연장근로 시간을 명시해야 합니다. 해당 없으면 0분을 입력하세요.');
@@ -59,31 +66,36 @@ export async function listLeave(actor: User, query: URLSearchParams) {
 }
 export async function createLeave(actor: User, input: any) {
   const userId = input?.user_id && managerUp(actor) ? numberId(input.user_id) : actor.id;
-  const target = await getUser(userId);
-  if (!target) bad('직원 정보가 없습니다.');
   const type = String(input?.type || 'annual');
   if (!leaveTypes.includes(type)) bad('연차 종류를 확인하세요.');
   const start = validDate(input?.start_date);
   const end = type === 'annual' ? validDate(input?.end_date || start) : start;
   if (end < start) bad('종료일이 시작일보다 빠릅니다.');
   if (end.slice(0,4) !== start.slice(0,4)) bad('연도를 넘는 연차는 연도별로 나누어 신청하세요.');
-  await requireHolidayYear(start.slice(0,4));
   const hours = type === 'hourly' ? Number(input?.hours) : 0;
-  const perDay = Number(await setting('annual_hours_per_day') || 8);
-  const days = await leaveDays(target!, type, start, end, hours, perDay);
-  if (days <= 0) bad('근무일이 아닙니다. 기간을 확인하세요.');
-  const summary = await leaveSummary(userId, start.slice(0,4));
-  if (!summary.confirmed) bad(`${start.slice(0,4)}년 지급 연차를 관리자가 먼저 확인해야 합니다.`);
-  if (days > summary.remain) bad(`잔여 연차(${summary.remain}일)를 초과합니다. 신청 ${days}일`);
   const reason = text(input?.reason ?? '', 300, '사유');
-  const rows = await sql`insert into dental_hr.leave_requests
-    (user_id,type,start_date,end_date,hours,days,reason)
-    values (${userId},${type},${start},${end},${hours},${days},${reason})
-    returning id`;
-  const id = Number(rows[0].id);
-  await audit(sql, actor, 'leave.create', 'leave', id,
-    `${target!.name} ${start}~${end} ${days}일`);
-  return { id, days };
+  return sql.begin(async (tx: any) => {
+    const locked=await tx`select id from dental_hr.users where id=${userId} for update`;
+    if (!locked[0]) bad('직원 정보가 없습니다.');
+    const target=await getUser(userId,tx);
+    if (!target) bad('직원 정보가 없습니다.');
+    await requireHolidayYear(start.slice(0,4),tx);
+    await requireNoCompTimeOverlap(tx,userId,start,end);
+    const perDay=Number(await setting('annual_hours_per_day',tx)||8);
+    const days=await leaveDays(target!,type,start,end,hours,perDay,tx);
+    if (days<=0) bad('근무일이 아닙니다. 기간을 확인하세요.');
+    const summary=await leaveSummary(userId,start.slice(0,4),tx);
+    if (!summary.confirmed) bad(`${start.slice(0,4)}년 지급 연차를 관리자가 먼저 확인해야 합니다.`);
+    if (days>summary.remain) bad(`잔여 연차(${summary.remain}일)를 초과합니다. 신청 ${days}일`);
+    const rows=await tx`insert into dental_hr.leave_requests
+      (user_id,type,start_date,end_date,hours,days,reason)
+      values (${userId},${type},${start},${end},${hours},${days},${reason})
+      returning id`;
+    const id=Number(rows[0].id);
+    await audit(tx,actor,'leave.create','leave',id,
+      `${target!.name} ${start}~${end} ${days}일`);
+    return {id,days};
+  });
 }
 export async function listOvertime(actor: User, query: URLSearchParams) {
   const month = query.get('month'), status = query.get('status'), wanted = query.get('user_id');
@@ -187,13 +199,17 @@ export async function decide(actor: User, kind: 'leave'|'overtime', idInput: unk
   const note = text(input?.note ?? '', 300, '처리 메모');
   return sql.begin(async (tx: any) => {
     if (kind === 'leave') {
+      const targetRow=await tx`select user_id from dental_hr.leave_requests where id=${id}`;
+      if (!targetRow[0]) throw new HttpError(404, '신청 내역이 없습니다.');
+      await tx`select id from dental_hr.users where id=${targetRow[0].user_id} for update`;
       const rows = await tx`select * from dental_hr.leave_requests where id=${id} for update`;
       const row = rows[0];
       if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
       if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
       if (actor.id===Number(row.user_id) && !owner(actor)) denied();
-      await tx`select id from dental_hr.users where id=${row.user_id} for update`;
       if (status === 'approved') {
+        await requireNoCompTimeOverlap(tx,Number(row.user_id),
+          asDate(row.start_date),asDate(row.end_date));
         const target=await getUser(Number(row.user_id),tx);
         if (!target) throw new HttpError(404,'직원 정보가 없습니다.');
         const recalculated=await leaveDays(target,String(row.type),asDate(row.start_date),

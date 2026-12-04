@@ -21,6 +21,16 @@ Deno.test('compensatory leave migration defaults off and enforces request limits
     catch { badQualified=true; }
     if (!badQualified) throw new Error('unrecorded time was credited');
     await db.exec("insert into dental_hr.comp_time_requests (user_id,work_date,requested_out_at,requested_minutes,approval_path) values (1,'2026-12-05','18:00',60,'two_stage')");
+    const overlapSql="select count(*)::integer as n from dental_hr.comp_time_requests where user_id=1 and work_date between '2026-12-04'::date and '2026-12-06'::date and status in ('pending','approved','consumed')";
+    const overlap=await db.query<{n:number}>(overlapSql);
+    if (overlap.rows[0].n!==1) throw new Error('multi-day annual leave missed a pending comp request');
+    await db.exec("update dental_hr.comp_time_requests set status='consumed',consumed_minutes=30 where user_id=1 and work_date='2026-12-05'");
+    const consumed=await db.query<{n:number}>(overlapSql);
+    if (consumed.rows[0].n!==1) throw new Error('annual leave overlapped consumed comp time');
+    await db.exec("update dental_hr.comp_time_requests set status='canceled' where user_id=1 and work_date='2026-12-05'");
+    const released=await db.query<{n:number}>(overlapSql);
+    if (released.rows[0].n!==0) throw new Error('canceled request still blocks annual leave');
+    await db.exec("update dental_hr.comp_time_requests set status='pending',consumed_minutes=0 where user_id=1 and work_date='2026-12-05'");
     let duplicate=false;
     try { await db.exec("insert into dental_hr.comp_time_requests (user_id,work_date,requested_out_at,requested_minutes,approval_path) values (1,'2026-12-05','18:30',30,'two_stage')"); }
     catch { duplicate=true; }
