@@ -178,6 +178,7 @@ CREATE TABLE IF NOT EXISTS clinic_weekly_hours (
 CREATE TABLE IF NOT EXISTS attendance_badges (
   user_id   INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   token     TEXT NOT NULL UNIQUE,
+  qr_secret TEXT NOT NULL UNIQUE,
   issued_at TEXT NOT NULL
 );
 
@@ -246,6 +247,13 @@ CREATE INDEX IF NOT EXISTS idx_stats_date ON patient_stats(stat_date);
 const attendanceColumns = new Set(db.prepare('PRAGMA table_info(attendance)').all().map((c) => c.name));
 if (!attendanceColumns.has('actual_in_at')) db.exec('ALTER TABLE attendance ADD COLUMN actual_in_at TEXT;');
 if (!attendanceColumns.has('actual_out_at')) db.exec('ALTER TABLE attendance ADD COLUMN actual_out_at TEXT;');
+const badgeColumns = new Set(db.prepare('PRAGMA table_info(attendance_badges)').all().map((c) => c.name));
+if (!badgeColumns.has('qr_secret')) db.exec('ALTER TABLE attendance_badges ADD COLUMN qr_secret TEXT;');
+const missingBadgeSecrets = db.prepare('SELECT user_id FROM attendance_badges WHERE qr_secret IS NULL').all();
+const backfillBadgeSecret = db.prepare('UPDATE attendance_badges SET qr_secret=? WHERE user_id=?');
+for (const badge of missingBadgeSecrets)
+  backfillBadgeSecret.run(crypto.randomBytes(32).toString('base64url'), badge.user_id);
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_badge_qr_secret ON attendance_badges(qr_secret);');
 const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
 if (!userColumns.has('must_change_password'))
   db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;');

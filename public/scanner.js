@@ -5,6 +5,7 @@ const setupSection = document.getElementById('setupSection');
 const workSection = document.getElementById('workSection');
 const stationStatus = document.getElementById('stationStatus');
 const cameraButton = document.getElementById('cameraButton');
+const cameraFacing = document.getElementById('cameraFacing');
 const cameraRearmButton = document.getElementById('cameraRearmButton');
 const cameraNotice = document.getElementById('cameraNotice');
 const cameraViewport = document.getElementById('cameraViewport');
@@ -79,11 +80,12 @@ async function startCamera() {
         formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE], verbose: false,
       });
     }
-    await camera.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 },
+    cameraViewport.classList.toggle('selfie', cameraFacing.value === 'user');
+    await camera.start({ facingMode: cameraFacing.value }, { fps: 10, qrbox: 220 },
       (code) => submitCode(code, 'camera'), () => {});
     cameraStarted = true;
     cameraButton.textContent = '카메라 끄기';
-    cameraNotice.textContent = '카메라에 직원 QR을 맞춰 주세요.';
+    cameraNotice.textContent = `${cameraFacing.value === 'user' ? '전면' : '후면'} 카메라에 직원 QR을 맞춰 주세요.`;
   } catch (error) {
     cameraNotice.textContent = `카메라를 시작하지 못했습니다. 브라우저의 카메라 권한을 확인해 주세요. (${error.message || error})`;
   } finally {
@@ -175,6 +177,17 @@ document.getElementById('readerForm').addEventListener('submit', (event) => {
 cameraButton.addEventListener('click', async () => {
   if (cameraStarted) await stopCamera();
   else await startCamera();
+});
+
+cameraFacing.addEventListener('change', async () => {
+  if (!cameraStarted) return;
+  cameraFacing.disabled = true;
+  try {
+    await stopCamera();
+    await startCamera();
+  } finally {
+    cameraFacing.disabled = false;
+  }
 });
 
 cameraRearmButton.addEventListener('click', () => {

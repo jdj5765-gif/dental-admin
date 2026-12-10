@@ -75,8 +75,9 @@ export async function login(req: Request, input: any) {
   if (u.status === 'resigned') throw new HttpError(403, '퇴사 처리된 계정입니다.');
   const token = newToken();
   const tokenHash = await hashToken(token);
+  const sessionHours = input?.remember === true ? 7 * 24 : 12;
   await sql`insert into dental_hr.sessions (token_hash,user_id,expires_at)
-    values (${tokenHash},${u.id},now()+interval '12 hours')`;
+    values (${tokenHash},${u.id},now()+(${sessionHours} * interval '1 hour'))`;
   const user = userPublic(u);
   await audit(sql, user, 'login', 'user', user.id);
   return { token, user };

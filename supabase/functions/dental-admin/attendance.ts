@@ -1,6 +1,7 @@
 import QRCode from 'npm:qrcode@1.5.4';
 import { sql, audit, getUser, rowDate, setting } from './db.ts';
 import { hashToken, newToken } from './auth.ts';
+import { badgeCodeUserId, issueBadgeCode, verifyBadgeCode } from './badge_code.ts';
 import { lateMinutes, requireStaffSchedule, scanWorkDate, scheduleFor, scheduledStartAt } from './schedule.ts';
 import { syncQrOvertime } from './leave.ts';
 import { syncLateReview } from './late.ts';
@@ -13,34 +14,37 @@ import {
 } from './utils.ts';
 
 function badgeAccess(actor: User, target: User) {
-  if (!managerUp(actor) && actor.id !== target.id) denied();
   requireManagedRole(target.role);
 }
 export async function getBadge(actor: User, idInput: unknown) {
   const id = numberId(idInput), target = await getUser(id);
   if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
   badgeAccess(actor,target);
-  let rows = await sql`select token,issued_at from dental_hr.attendance_badges where user_id=${id}`;
+  if (actor.id !== id || target.status !== 'active') denied();
+  let rows = await sql`select qr_secret,issued_at from dental_hr.attendance_badges where user_id=${id}`;
   if (!rows[0]) {
     const token = 'DBA1.' + newToken();
     rows = await sql`insert into dental_hr.attendance_badges (user_id,token)
-      values (${id},${token}) returning token,issued_at`;
+      values (${id},${token}) returning qr_secret,issued_at`;
     await audit(sql,actor,'badge.issue','user',id,`${target.name} 출퇴근 QR 발급`);
   }
   const badge = rows[0];
-  return { svg: await QRCode.toString(badge.token,{ type:'svg',width:256,margin:2 }),
-    issued_at: badge.issued_at };
+  const dynamic = await issueBadgeCode(String(badge.qr_secret),id);
+  return { svg: await QRCode.toString(dynamic.code,{ type:'svg',width:256,margin:2 }),
+    expires_at: dynamic.expires_at };
 }
 export async function rotateBadge(actor: User, idInput: unknown) {
   const id = numberId(idInput), target = await getUser(id);
   if (!target) throw new HttpError(404,'직원을 찾을 수 없습니다.');
   badgeAccess(actor,target);
+  if (!managerUp(actor) && actor.id !== id) denied();
   const token = 'DBA1.' + newToken();
-  await sql`insert into dental_hr.attendance_badges (user_id,token)
-    values (${id},${token}) on conflict (user_id) do update
-      set token=excluded.token,issued_at=now()`;
+  const qrSecret = newToken();
+  await sql`insert into dental_hr.attendance_badges (user_id,token,qr_secret)
+    values (${id},${token},${qrSecret}) on conflict (user_id) do update
+      set token=excluded.token,qr_secret=excluded.qr_secret,issued_at=now()`;
   await audit(sql,actor,'badge.rotate','user',id,`${target.name} 출퇴근 QR 재발급`);
-  return getBadge(actor,id);
+  return { ok:true };
 }
 export async function createScannerSession(actor: User) {
   if (!managerUp(actor)) denied();
@@ -77,14 +81,17 @@ export async function revokeScanners(actor: User) {
 export async function scanAttendance(scannerToken: string, input: any) {
   const scannerHash=await requireScanner(scannerToken);
   const code = String(input?.code ?? '').trim();
-  if (!/^DBA1\.[A-Za-z0-9_-]{43}$/.test(code)) bad('등록된 직원 QR이 아닙니다.');
+  const targetId = badgeCodeUserId(code);
+  if (targetId === null) throw new HttpError(400,'로그인 화면에서 새 출퇴근 QR을 열어 주세요.');
   const now = new Date(), stamp = kstStamp(now);
   return sql.begin(async (tx: any) => {
-    const targets = await tx`select u.* from dental_hr.attendance_badges b
-      join dental_hr.users u on u.id=b.user_id where b.token=${code} for update of u`;
+    const targets = await tx`select u.*,b.qr_secret as badge_secret from dental_hr.attendance_badges b
+      join dental_hr.users u on u.id=b.user_id where b.user_id=${targetId} for update of u,b`;
     if (!targets[0] || targets[0].status !== 'active' ||
         targets[0].role === 'director' || targets[0].role === 'owner')
       bad('사용할 수 없는 직원 QR입니다.');
+    if (!await verifyBadgeCode(code,String(targets[0].badge_secret),targetId,now.getTime()))
+      bad('출퇴근 QR이 만료되었거나 올바르지 않습니다. 새 QR을 열어 주세요.');
     const target = userPublic(targets[0]);
     const recent = await tx`select scanned_at from dental_hr.attendance_scans
       where user_id=${target.id} order by id desc limit 1`;

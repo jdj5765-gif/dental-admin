@@ -38,7 +38,8 @@ function login(body) {
   if (u.status === 'resigned') throw new HttpError(403, '퇴사 처리된 계정입니다.');
 
   const token = crypto.randomBytes(24).toString('hex');
-  const exp = new Date(Date.now() + 12 * 3600 * 1000).toISOString();
+  const sessionHours = body.remember === true ? 7 * 24 : 12;
+  const exp = new Date(Date.now() + sessionHours * 3600 * 1000).toISOString();
   db.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)').run(token, u.id, exp);
   L.audit(u, 'login', 'user', u.id, '');
   return { token, user: publicUser(u) };
@@ -356,17 +357,19 @@ function rejectSignup(user, id) {
 /* ---------------------------- QR 배지 · 스캐너 ---------------------------- */
 
 function issueBadge(userId) {
-  // QR에는 계정 ID나 로그인 자격 증명 대신 출퇴근 전용 난수를 담는다.
+  // 인쇄된 이전 QR 값과 동적 QR 서명 키는 독립적으로 생성한다.
   const token = `DBA1.${crypto.randomBytes(32).toString('base64url')}`;
+  const qrSecret = crypto.randomBytes(32).toString('base64url');
   const issuedAt = new Date().toISOString();
-  db.prepare(`INSERT INTO attendance_badges (user_id,token,issued_at) VALUES (?,?,?)
-    ON CONFLICT(user_id) DO UPDATE SET token=excluded.token, issued_at=excluded.issued_at`)
-    .run(userId, token, issuedAt);
-  return { token, issued_at: issuedAt };
+  db.prepare(`INSERT INTO attendance_badges (user_id,token,qr_secret,issued_at) VALUES (?,?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET token=excluded.token,
+      qr_secret=excluded.qr_secret, issued_at=excluded.issued_at`)
+    .run(userId, token, qrSecret, issuedAt);
+  return { qr_secret: qrSecret, issued_at: issuedAt };
 }
 
 function badgeTarget(user, id) {
-  const target = db.prepare('SELECT id,name,role FROM users WHERE id=?').get(id);
+  const target = db.prepare('SELECT id,name,role,status FROM users WHERE id=?').get(id);
   if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
   if (!isManagerUp(user) && user.id !== id) denied();
   requireManagedRole(target.role);
@@ -375,14 +378,18 @@ function badgeTarget(user, id) {
 
 async function getBadge(user, id) {
   const target = badgeTarget(user, id);
-  let badge = db.prepare('SELECT token,issued_at FROM attendance_badges WHERE user_id=?').get(id);
+  if (user.id !== id || target.status !== 'active') denied();
+  let badge = db.prepare('SELECT qr_secret,issued_at FROM attendance_badges WHERE user_id=?').get(id);
   if (!badge) {
     badge = issueBadge(id);
     L.audit(user, 'badge.issue', 'user', id, `${target.name} 출퇴근 QR 발급`);
   }
+  const expires = Math.ceil((Date.now() + 30_000) / 1000);
+  const message = `${id}.${expires}`;
+  const signature = crypto.createHmac('sha256', badge.qr_secret).update(message).digest('base64url');
   return {
-    svg: await QRCode.toString(badge.token, { type: 'svg', width: 256, margin: 2 }),
-    issued_at: badge.issued_at,
+    svg: await QRCode.toString(`DBA2.${message}.${signature}`, { type: 'svg', width: 256, margin: 2 }),
+    expires_at: new Date(expires * 1000).toISOString(),
   };
 }
 
@@ -390,7 +397,7 @@ async function rotateBadge(user, id) {
   const target = badgeTarget(user, id);
   issueBadge(id);
   L.audit(user, 'badge.rotate', 'user', id, `${target.name} 출퇴근 QR 재발급`);
-  return getBadge(user, id);
+  return { ok: true };
 }
 
 const scannerHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
@@ -457,13 +464,24 @@ function revokeAllScannerSessions(user) {
 function scanAttendance(token, body) {
   requireScanner(token);
   const code = String(body.code || '').trim();
-  if (!/^DBA1\.[A-Za-z0-9_-]{43}$/.test(code)) bad('등록된 직원 QR이 아닙니다.');
-  const target = db.prepare(`SELECT u.* FROM attendance_badges b
-    JOIN users u ON u.id=b.user_id WHERE b.token=?`).get(code);
+  const match = /^DBA2\.([1-9]\d{0,14})\.(\d{10})\.([A-Za-z0-9_-]{43})$/.exec(code);
+  if (!match) bad('로그인 화면에서 새 출퇴근 QR을 열어 주세요.');
+  const targetId = Number(match[1]);
+  if (!Number.isSafeInteger(targetId)) bad('올바르지 않은 출퇴근 QR입니다.');
+  const target = db.prepare(`SELECT u.*,b.qr_secret AS badge_secret FROM attendance_badges b
+    JOIN users u ON u.id=b.user_id WHERE b.user_id=?`).get(targetId);
   if (!target || target.status !== 'active' || !['manager','staff'].includes(target.role))
     bad('사용할 수 없는 직원 QR입니다.');
 
   const now = new Date();
+  const expires = Number(match[2]) * 1000;
+  const supplied = Buffer.from(match[3], 'base64url');
+  const expected = crypto.createHmac('sha256', target.badge_secret)
+    .update(`${targetId}.${match[2]}`).digest();
+  if (!Number.isSafeInteger(expires) || expires <= now.getTime() ||
+      expires > now.getTime() + 31_000 || supplied.length !== expected.length ||
+      !crypto.timingSafeEqual(supplied, expected))
+    bad('출퇴근 QR이 만료되었거나 올바르지 않습니다. 새 QR을 열어 주세요.');
   const { date, time, schedule, afterMidnight } = attendanceContext(target, now);
   if (!L.weeklyScheduleConfigured(target.id) && schedule.source !== 'override')
     bad('직원별 요일 근무표를 먼저 등록해야 출퇴근 QR을 사용할 수 있습니다.');

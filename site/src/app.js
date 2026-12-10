@@ -9,7 +9,7 @@ const koreaDate = (date = new Date()) => {
   return `${p.year}-${p.month}-${p.day}`;
 };
 const S = {
-  token: localStorage.getItem('token') || '',
+  token: sessionStorage.getItem('token') || localStorage.getItem('token') || '',
   me: null,
   canApprove: false,
   page: 'dashboard',
@@ -65,6 +65,7 @@ async function api(method, path, body) {
 function logoutLocal() {
   S.token = ''; S.me = null;
   localStorage.removeItem('token');
+  sessionStorage.removeItem('token');
   renderLogin();
 }
 
@@ -100,6 +101,8 @@ function renderLogin(message = '') {
         ${message ? `<p class="auth-message" role="status">${esc(message)}</p>` : ''}
         <label class="field"><span>아이디</span><input name="username" autocomplete="username" required /></label>
         <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
+        <label class="remember-choice"><input name="remember" type="checkbox" />로그인 유지하기 (7일)</label>
+        <p class="auth-help">공용 기기에서는 로그인 유지를 선택하지 마세요.</p>
         <button class="btn" style="width:100%;margin-top:4px">로그인</button>
         <button class="auth-switch" id="showSignup" type="button">회원가입</button>
         <p class="auth-help">대표원장 또는 실장 승인 후 사용할 수 있습니다.</p>
@@ -109,10 +112,17 @@ function renderLogin(message = '') {
   $('#loginForm').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
+    f.remember = e.target.elements.remember.checked;
     try {
       const r = await api('POST', '/api/login', f);
       S.token = r.token;
-      localStorage.setItem('token', r.token);
+      if (f.remember) {
+        localStorage.setItem('token', r.token);
+        sessionStorage.removeItem('token');
+      } else {
+        sessionStorage.setItem('token', r.token);
+        localStorage.removeItem('token');
+      }
       await boot();
     } catch (err) { toast(err.message, true); }
   };
@@ -553,7 +563,8 @@ const PAGES = {
           <td>${u.role === 'owner' ? '관리 전용' : u.role === 'director' ? '기록 보관' : u.schedule_configured ? '<span class="tag approved">설정 완료</span>' : '<span class="tag canceled">설정 필요 · QR 대기</span>'}</td>
           <td class="num">${u.role === 'owner' ? '관리 전용' : u.role === 'director' ? '기록 보관' : u.leave.confirmed ? `${u.leave.remain} / ${u.leave.total}일` : '<span class="tag canceled">올해 지급 확인 필요</span>'}</td>
           <td class="num">
-            ${!isDemoViewer() && ['manager','staff'].includes(u.role) && u.status === 'active' && (canManage || u.id === S.me.id) ? `<button class="btn ghost sm" data-badge="${u.id}">출퇴근 QR</button>` : ''}
+            ${!isDemoViewer() && ['manager','staff'].includes(u.role) && u.status === 'active' && u.id === S.me.id ? `<button class="btn ghost sm" data-badge="${u.id}">내 출퇴근 QR</button>` : ''}
+            ${canManage && ['manager','staff'].includes(u.role) && u.status === 'active' && u.id !== S.me.id ? `<button class="btn ghost sm" data-badge-rotate="${u.id}" data-name="${esc(u.name)}">QR 접근 초기화</button>` : ''}
             ${canEdit(u) ? `<button class="btn ghost sm" data-edit="${u.id}">수정</button>` : ''}
             ${canEdit(u) && ['manager','staff'].includes(u.role) ? `<button class="btn ghost sm" data-weekly="${u.id}">요일 근무표</button>` : ''}
             ${canEdit(u) && ['manager','staff'].includes(u.role) ? `<button class="btn ghost sm" data-entitlement="${u.id}">연차 지급</button>` : ''}
@@ -570,26 +581,26 @@ const PAGES = {
     if (canManage) $('#addBtn').onclick = () => staffForm(null);
     $$('[data-signup-approve]').forEach((button) => {
       button.onclick = () => {
-        const request = signupRequests.find((r) => r.id === Number(button.dataset.signupApprove));
-        if (!request) return;
+        const request = signupRequests.find((r) => String(r.id) === button.dataset.signupApprove);
+        if (!request) { toast('가입 신청이 변경되었습니다. 목록을 새로고침해 주세요.', true); return; }
         modal(`${request.name} 가입 승인`, `
           <p class="signup-approval-note">아이디 <b>${esc(request.username)}</b>의 실제 입사일을 확인한 뒤 승인해 주세요.</p>
           <label class="field"><span>입사일</span><input name="hire_date" type="date" value="${todayStr()}" required /></label>
           <label class="field"><span>직책 (선택)</span><input name="position" maxlength="50" placeholder="예: 치위생사" /></label>
           <label class="field"><span>올해 지급 연차 (일)</span><input name="annual_total" type="number" min="0" max="365" step="0.01" value="${esc(S.settings.annual_default || 15)}" required /></label>`,
         async (data, close) => {
-          const created = await api('POST', `/api/signup-requests/${request.id}/approve`, data);
+          await api('POST', `/api/signup-requests/${request.id}/approve`, data);
           close();
-          toast(`${request.name} 직원의 가입을 승인했습니다.`);
+          toast(`${request.name} 직원의 가입을 승인했습니다. 본인이 로그인하면 출퇴근 QR을 볼 수 있습니다.`);
           await render();
-          if (created.id) showStaffBadge({ id: created.id, name: request.name });
         });
       };
     });
     $$('[data-signup-reject]').forEach((button) => {
       button.onclick = async () => {
-        const request = signupRequests.find((r) => r.id === Number(button.dataset.signupReject));
-        if (!request || !confirm(`${request.name}님의 가입 신청을 거절할까요? 거절하면 다시 신청할 수 있습니다.`)) return;
+        const request = signupRequests.find((r) => String(r.id) === button.dataset.signupReject);
+        if (!request) { toast('가입 신청이 변경되었습니다. 목록을 새로고침해 주세요.', true); return; }
+        if (!confirm(`${request.name}님의 가입 신청을 거절할까요? 거절하면 다시 신청할 수 있습니다.`)) return;
         button.disabled = true;
         try {
           await api('POST', `/api/signup-requests/${request.id}/reject`);
@@ -607,6 +618,15 @@ const PAGES = {
     };
     $$('[data-badge]').forEach((b) => {
       b.onclick = () => showStaffBadge(rows.find((u) => u.id === Number(b.dataset.badge)));
+    });
+    $$('[data-badge-rotate]').forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm(`${b.dataset.name}님의 출퇴근 QR 접근을 초기화할까요? 이전 QR은 즉시 사용할 수 없게 됩니다.`)) return;
+        try {
+          await api('POST', `/api/staff/${b.dataset.badgeRotate}/badge/rotate`);
+          toast('QR 접근을 초기화했습니다. 직원은 로그인 후 새 QR을 볼 수 있습니다.');
+        } catch (err) { toast(err.message, true); }
+      };
     });
     $$('[data-quit]').forEach((b) => {
       b.onclick = () => modal(`${b.dataset.name} 퇴사 처리`, `
@@ -765,7 +785,7 @@ const PAGES = {
     });
     if ($('#newBtn')) $('#newBtn').onclick = () => overtimeForm(null);
     $$('[data-ot-edit]').forEach((button) => {
-      button.onclick = () => overtimeForm(rows.find((row) => row.id === Number(button.dataset.otEdit)));
+      button.onclick = () => overtimeForm(rows.find((row) => String(row.id) === button.dataset.otEdit));
     });
   },
 
@@ -1339,13 +1359,11 @@ function staffForm(u) {
         delete data.wd;
       }
       if (!isOwner) delete data.role;
-      let created = null;
       if (u) await api('PUT', `/api/staff/${u.id}`, data);
-      else created = await api('POST', '/api/staff', data);
+      else await api('POST', '/api/staff', data);
       close();
       toast(u ? '직원 정보를 수정했습니다.' : `${data.name} 직원을 등록했습니다.`);
       await render();
-      if (created && data.role !== 'owner') showStaffBadge({ id: created.id, name: data.name });
     });
 }
 
@@ -1378,70 +1396,77 @@ function entitlementForm(u) {
 }
 
 async function showStaffBadge(u) {
-  if (!u) return;
+  if (!u || u.id !== S.me?.id || !['manager', 'staff'].includes(S.me.role)) return;
   let badge;
   try { badge = await api('GET', `/api/staff/${u.id}/badge`); }
   catch (err) { toast(err.message, true); return; }
 
-  const close = modal(`${u.name} 출퇴근 QR`, `
+  const close = modal(`${u.name} 내 출퇴근 QR`, `
     <div class="badge-panel">
       <img id="badgeImage" alt="${esc(u.name)} 출퇴근 QR 코드" />
-      <p><b>${esc(u.name)}</b> 직원의 출퇴근 전용 QR입니다.</p>
+      <p><b>${esc(u.name)}</b>님의 QR은 잠시 후 자동으로 바뀝니다.</p>
       <p class="badge-issued" id="badgeIssued"></p>
     </div>
-    <div class="note badge-note">QR을 출력하거나 직원 휴대폰에 저장해 사용하세요. 다른 사람이 이 QR을 촬영하면 대신 출퇴근을 찍을 수 있으므로 공유하지 마세요.</div>
+    <div class="note badge-note">본인 휴대폰에서 이 화면을 열어 치과 스캐너에 보여 주세요. 스캔할 때 화면의 이름과 실제 직원을 함께 확인하세요. QR 화면을 다른 사람에게 전달하지 마세요.</div>
     <div class="badge-actions">
-      <button type="button" class="btn ghost" id="badgeDownload">이미지 저장</button>
-      <button type="button" class="btn ghost" id="badgePrint">인쇄</button>
-      <button type="button" class="btn bad" id="badgeRotate">QR 새로 발급</button>
+      <button type="button" class="btn ghost" id="badgeRefresh">지금 새로고침</button>
       <button type="button" class="btn ghost" id="badgeClose">닫기</button>
     </div>`, () => {});
   $('.modal-actions').style.display = 'none';
-  $('#badgeClose').onclick = close;
 
   const image = $('#badgeImage');
   const issued = $('#badgeIssued');
+  const refreshButton = $('#badgeRefresh');
+  let refreshTimer, countdownTimer, refreshing = false;
+  const live = () => image.isConnected && S.me?.id === u.id;
+  const stop = () => { clearTimeout(refreshTimer); clearInterval(countdownTimer); observer.disconnect(); };
+  const observer = new MutationObserver(() => { if (!live()) stop(); });
+  observer.observe($('#modal'), { childList: true, subtree: true });
+  const closeBadge = () => { stop(); close(); };
+  $('#badgeClose').onclick = closeBadge;
   const setBadge = (next) => {
     badge = next;
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(next.svg)}`;
-    issued.textContent = `발급: ${next.issued_at || '오늘'}`;
+    image.hidden = false;
   };
+  const nextRefreshDelay = () => Math.max(1000, Math.min(15000,
+    new Date(badge.expires_at).getTime() - Date.now() - 5000));
   setBadge(badge);
-
-  $('#badgeDownload').onclick = () => {
-    const link = document.createElement('a');
-    link.href = image.src;
-    link.download = `출퇴근-QR-${u.id}.svg`;
-    document.body.append(link);
-    link.click();
-    link.remove();
+  const updateCountdown = () => {
+    if (!live()) return stop();
+    const seconds = Math.max(0, Math.ceil((new Date(badge.expires_at).getTime() - Date.now()) / 1000));
+    issued.textContent = seconds ? `남은 시간 ${seconds}초 · 자동 갱신됩니다` : 'QR이 만료되었습니다. 새 QR을 불러오는 중입니다.';
+    image.hidden = seconds === 0;
   };
-  $('#badgePrint').onclick = () => {
-    const popup = window.open('', '_blank');
-    if (!popup) return toast('팝업 차단을 해제한 뒤 다시 인쇄해 주세요.', true);
-    popup.document.title = `${u.name} 출퇴근 QR`;
-    const style = popup.document.createElement('style');
-    style.textContent = 'body{font-family:sans-serif;text-align:center;padding:36px}img{width:270px;height:270px;display:block;margin:28px auto}p{font-size:20px;font-weight:700}small{color:#555}';
-    const title = popup.document.createElement('p');
-    title.textContent = `${u.name} 출퇴근 QR`;
-    const qr = popup.document.createElement('img');
-    qr.alt = '출퇴근 QR';
-    const note = popup.document.createElement('small');
-    note.textContent = '개인 QR입니다. 다른 사람과 공유하지 마세요.';
-    popup.document.head.append(style);
-    popup.document.body.append(title, qr, note);
-    qr.onload = () => popup.print();
-    qr.src = image.src;
-  };
-  $('#badgeRotate').onclick = async () => {
-    if (!confirm('QR을 새로 발급하면 기존에 인쇄하거나 저장한 QR은 바로 사용할 수 없습니다. 계속할까요?')) return;
+  const refresh = async () => {
+    if (!live() || refreshing) return;
+    refreshing = true;
+    refreshButton.disabled = true;
     try {
-      const next = await api('POST', `/api/staff/${u.id}/badge/rotate`);
+      const next = await api('GET', `/api/staff/${u.id}/badge`);
+      if (!live()) return;
       setBadge(next);
-      toast('새 QR을 발급했습니다. 이전 QR은 사용할 수 없습니다.');
-    } catch (err) { toast(err.message, true); }
+      updateCountdown();
+      refreshTimer = setTimeout(refresh, nextRefreshDelay());
+    } catch (err) {
+      if (live()) {
+        image.hidden = true;
+        issued.textContent = 'QR을 불러오지 못했습니다. 다시 시도해 주세요.';
+        refreshTimer = setTimeout(refresh, 5000);
+      }
+    } finally {
+      refreshing = false;
+      if (live()) refreshButton.disabled = false;
+    }
   };
-  return close;
+  refreshButton.onclick = () => {
+    clearTimeout(refreshTimer);
+    refresh();
+  };
+  countdownTimer = setInterval(updateCountdown, 1000);
+  updateCountdown();
+  refreshTimer = setTimeout(refresh, nextRefreshDelay());
+  return closeBadge;
 }
 
 function attendanceForm(staff, a) {

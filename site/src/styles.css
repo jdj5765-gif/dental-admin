@@ -49,6 +49,8 @@ svg { flex: 0 0 auto; }
 .login-card label.field { margin-bottom: 18px; }
 .login-card label.field span { color: var(--text); font-size: 15px; font-weight: 700; margin-bottom: 8px; }
 .login-card input { padding: 12px 14px; font-size: 15px; }
+.login-card .remember-choice { display: flex; align-items: center; gap: 9px; margin: 0 0 16px; font-size: 14px; color: var(--text); cursor: pointer; }
+.login-card .remember-choice input { width: 17px; height: 17px; padding: 0; margin: 0; accent-color: var(--brand); }
 .login-card .btn:not(.ghost) { width: 100%; margin-top: 8px !important; padding: 12px 16px; font-size: 15px; font-weight: 800; }
 .login-hint {
   margin-top: 22px; font-size: 14px; color: #555d6a; line-height: 1.7;
