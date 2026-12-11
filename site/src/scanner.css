@@ -14,7 +14,8 @@
 .scanner-grid { max-width: 640px; margin: 0 auto; }
 .scanner-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .scanner-heading p { margin-bottom: 14px; }
-.camera-facing { display: block; margin-bottom: 12px; }
+label.field.camera-facing { display: block; margin: 24px 0 16px; }
+label.field.camera-facing span { margin-bottom: 10px; line-height: 1.5; }
 .camera-facing select { width: 100%; }
 .camera-viewport { width: 100%; min-height: 280px; border-radius: 14px; background: #1b1d22; color: #bbc1cb; display: grid; place-items: center; overflow: hidden; text-align: center; padding: 12px; }
 .camera-viewport video { width: 100% !important; max-height: 430px; object-fit: cover; }
