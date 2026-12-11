@@ -11,7 +11,7 @@
 .scanner-card { height: 100%; }
 #setupSection { max-width: 480px; margin: 56px auto 0; }
 .scanner-wide { width: 100%; }
-.scanner-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: stretch; }
+.scanner-grid { max-width: 640px; margin: 0 auto; }
 .scanner-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .scanner-heading p { margin-bottom: 14px; }
 .camera-facing { display: block; margin-bottom: 12px; }
@@ -26,7 +26,6 @@
 .scan-result.error { background: #fff0f0; color: #b42328; }
 .scan-result small { display: block; font-size: 14px; font-weight: 500; margin-top: 3px; }
 .scanner-disconnect { display: block; background: none; border: 0; color: var(--muted); text-decoration: underline; margin: 22px auto 0; cursor: pointer; }
-#readerInput { font-size: 18px; letter-spacing: .02em; }
 [hidden] { display: none !important; }
 @media (max-width: 760px) {
   .scanner-shell { padding: 18px 14px 38px; }

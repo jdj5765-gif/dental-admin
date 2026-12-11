@@ -2,6 +2,7 @@
 
 const TOKEN_KEY = 'dental_scanner_token';
 const setupSection = document.getElementById('setupSection');
+const setupNotice = document.getElementById('setupNotice');
 const workSection = document.getElementById('workSection');
 const stationStatus = document.getElementById('stationStatus');
 const cameraButton = document.getElementById('cameraButton');
@@ -9,7 +10,6 @@ const cameraFacing = document.getElementById('cameraFacing');
 const cameraRearmButton = document.getElementById('cameraRearmButton');
 const cameraNotice = document.getElementById('cameraNotice');
 const cameraViewport = document.getElementById('cameraViewport');
-const readerInput = document.getElementById('readerInput');
 const scanResult = document.getElementById('scanResult');
 let scannerToken = localStorage.getItem(TOKEN_KEY) || '';
 let camera = null;
@@ -52,7 +52,6 @@ function showMode() {
   workSection.hidden = !connected;
   stationStatus.textContent = connected ? '스캔 기기 연결됨' : '기기 연결 전';
   stationStatus.classList.toggle('ready', connected);
-  if (connected && !matchMedia('(pointer: coarse)').matches) readerInput.focus();
 }
 
 async function stopCamera() {
@@ -82,7 +81,7 @@ async function startCamera() {
     }
     cameraViewport.classList.toggle('selfie', cameraFacing.value === 'user');
     await camera.start({ facingMode: cameraFacing.value }, { fps: 10, qrbox: 220 },
-      (code) => submitCode(code, 'camera'), () => {});
+      (code) => submitCode(code), () => {});
     cameraStarted = true;
     cameraButton.textContent = '카메라 끄기';
     cameraNotice.textContent = `${cameraFacing.value === 'user' ? '전면' : '후면'} 카메라에 직원 QR을 맞춰 주세요.`;
@@ -93,26 +92,21 @@ async function startCamera() {
   }
 }
 
-async function submitCode(raw, source) {
+async function submitCode(raw) {
   const code = String(raw || '').trim();
   if (!code || code.length > 512 || busy || !scannerToken) return;
-  if (source === 'camera' && code === cameraBlockedCode) return;
+  if (code === cameraBlockedCode) return;
   const now = Date.now();
   const blockedUntil = recentCodes.get(code) || 0;
-  if (blockedUntil > now) {
-    if (source === 'reader') setResult('이미 스캔한 QR입니다.', '잠시 후 다시 시도해 주세요.', 'error');
-    return;
-  }
+  if (blockedUntil > now) return;
   busy = true;
   recentCodes.set(code, now + 5000);
   setResult('기록 중…');
   try {
     const result = await request('/api/attendance/scan', { code }, `Scanner ${scannerToken}`);
     recentCodes.set(code, Date.now() + 120000);
-    if (source === 'camera') {
-      cameraBlockedCode = code;
-      cameraRearmButton.hidden = false;
-    }
+    cameraBlockedCode = code;
+    cameraRearmButton.hidden = false;
     const action = result.action === 'check-in' ? '출근' : '퇴근';
     setResult(`${result.name}님 ${action} 완료`, `${result.date} ${result.time}`, 'success');
     if (navigator.vibrate) navigator.vibrate(120);
@@ -124,17 +118,12 @@ async function submitCode(raw, source) {
       cameraBlockedCode = '';
       cameraRearmButton.hidden = true;
       showMode();
-      const help = setupSection.querySelector('.scanner-help');
-      help.textContent = '기기 연결이 만료되었습니다. 대표원장 또는 실장 계정으로 다시 연결해 주세요.';
+      setupNotice.textContent = '기기 연결이 만료되었습니다. 대표원장 또는 실장 계정으로 다시 연결해 주세요.';
     } else {
       setResult('기록하지 못했습니다.', error.message, 'error');
     }
   } finally {
     busy = false;
-    if (source === 'reader') {
-      readerInput.value = '';
-      readerInput.focus();
-    }
     for (const [key, expiry] of recentCodes) if (expiry < Date.now()) recentCodes.delete(key);
   }
 }
@@ -156,10 +145,11 @@ document.getElementById('setupForm').addEventListener('submit', async (event) =>
     localStorage.setItem(TOKEN_KEY, scannerToken);
     form.reset();
     showMode();
-    setResult('스캔 준비 완료', '카메라를 켜거나 USB 리더기로 QR을 읽어 주세요.');
+    setupNotice.textContent = '';
+    setResult('스캔 준비 완료', '카메라를 켜고 직원 QR을 읽어 주세요.');
   } catch (error) {
     form.querySelector('input[name="password"]').value = '';
-    setupSection.querySelector('.scanner-help').textContent = error.message;
+    setupNotice.textContent = error.message;
   } finally {
     if (adminToken) {
       try { await request('/api/logout', {}, `Bearer ${adminToken}`); } catch { /* 연결용 로그인 토큰은 저장하지 않습니다. */ }
@@ -167,11 +157,6 @@ document.getElementById('setupForm').addEventListener('submit', async (event) =>
     button.disabled = false;
     button.textContent = '기기 연결하기';
   }
-});
-
-document.getElementById('readerForm').addEventListener('submit', (event) => {
-  event.preventDefault();
-  submitCode(readerInput.value, 'reader');
 });
 
 cameraButton.addEventListener('click', async () => {
@@ -212,7 +197,7 @@ document.getElementById('disconnectButton').addEventListener('click', async () =
 });
 
 if (!window.isSecureContext) {
-  cameraNotice.textContent = '갤럭시 카메라는 HTTPS 주소에서만 사용할 수 있습니다. USB 리더기는 이 주소에서도 사용할 수 있습니다.';
+  cameraNotice.textContent = '갤럭시 카메라는 HTTPS 주소에서만 사용할 수 있습니다.';
   cameraButton.disabled = true;
 }
 showMode();

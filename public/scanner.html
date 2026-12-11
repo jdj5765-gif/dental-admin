@@ -25,6 +25,7 @@
         <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
         <button class="btn yellow scanner-wide" type="submit">기기 연결하기</button>
       </form>
+      <p id="setupNotice" class="scanner-help" role="alert"></p>
     </section>
 
     <section id="workSection" hidden>
@@ -35,15 +36,6 @@
           <div id="cameraViewport" class="camera-viewport"><span>카메라를 켜면 이곳에 화면이 표시됩니다.</span></div>
           <p id="cameraNotice" class="scanner-help"></p>
           <button id="cameraRearmButton" class="btn ghost scanner-wide camera-rearm" type="button" hidden>같은 QR 다시 읽기 허용</button>
-        </div>
-        <div class="card scanner-card">
-          <h2>치과 PC QR 리더기</h2>
-          <p>USB 리더기를 연결하고 아래 입력창을 선택한 뒤 QR을 읽어 주세요. 스캐너의 Enter 전송을 켜면 자동으로 기록됩니다.</p>
-          <form id="readerForm" autocomplete="off">
-            <label class="field"><span>리더기 입력</span><input id="readerInput" name="code" type="text" spellcheck="false" autocomplete="off" placeholder="이곳을 선택하고 QR을 스캔" required /></label>
-            <button class="btn ghost scanner-wide" type="submit">입력한 QR 기록</button>
-          </form>
-          <p class="scanner-help">카메라와 USB 리더기는 같은 출퇴근 기록으로 연결됩니다.</p>
         </div>
       </div>
       <div id="scanResult" class="scan-result" role="status" aria-live="polite">스캔 대기 중</div>
