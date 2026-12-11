@@ -571,12 +571,7 @@ const PAGES = {
             ${canReset(u) ? `<button class="btn ghost sm" data-pw="${u.id}">비밀번호</button>` : ''}
             ${canEdit(u) && u.status === 'active' && u.id !== S.me.id ? `<button class="btn ghost sm" data-quit="${u.id}" data-name="${esc(u.name)}">퇴사</button>` : ''}
           </td></tr>`).join('') || '<tr><td colspan="10" class="empty">등록된 직원이 없습니다. 오른쪽 위 ＋ 직원 등록 버튼을 눌러 추가하세요.</td></tr>'}</tbody>
-      </table></div></div>
-      <div class="card note">
-        급여 정보는 1차 버전에 포함하지 않았습니다. 다만 <b>권한 구조는 미리 분리</b>되어 있어,
-        직원 계정은 본인 데이터만 조회·신청할 수 있고 다른 직원의 근태는 보이지 않습니다.
-        ${S.me.role === 'manager' ? '<br /><b>실장</b>은 직원 계정만 등록·수정할 수 있습니다. 역할 변경은 대표원장만 할 수 있습니다.' : ''}
-      </div>`;
+      </table></div></div>`;
 
     if (canManage) $('#addBtn').onclick = () => staffForm(null);
     $$('[data-signup-approve]').forEach((button) => {
