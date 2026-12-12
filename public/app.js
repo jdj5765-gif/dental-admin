@@ -102,7 +102,6 @@ function renderLogin(message = '') {
         <label class="field"><span>아이디</span><input name="username" autocomplete="username" required /></label>
         <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
         <label class="remember-choice"><input name="remember" type="checkbox" />로그인 유지하기 (7일)</label>
-        <p class="auth-help">공용 기기에서는 로그인 유지를 선택하지 마세요.</p>
         <button class="btn" style="width:100%;margin-top:4px">로그인</button>
         <button class="auth-switch" id="showSignup" type="button">회원가입</button>
         <p class="auth-help">대표원장 또는 실장 승인 후 사용할 수 있습니다.</p>
