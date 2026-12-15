@@ -110,6 +110,28 @@ CREATE TABLE IF NOT EXISTS attendance (
   UNIQUE (user_id, work_date)
 );
 
+CREATE TABLE IF NOT EXISTS attendance_correction_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  work_date TEXT NOT NULL,
+  requested_in TEXT NOT NULL,
+  requested_out TEXT,
+  base_attendance_id INTEGER REFERENCES attendance(id) ON DELETE SET NULL,
+  base_in TEXT,
+  base_out TEXT,
+  reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+  approval_path TEXT NOT NULL CHECK (approval_path IN ('two_stage','owner_only')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','canceled')),
+  manager_confirmed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  manager_confirmed_at TEXT,
+  decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  decided_at TEXT,
+  decision_note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS attendance_correction_one_pending_day
+  ON attendance_correction_requests(user_id,work_date) WHERE status='pending';
+
 CREATE TABLE IF NOT EXISTS late_reviews (
   attendance_id INTEGER PRIMARY KEY REFERENCES attendance(id) ON DELETE CASCADE,
   status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','recorded')),

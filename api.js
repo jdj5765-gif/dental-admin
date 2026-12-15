@@ -313,6 +313,9 @@ function approveSignup(user, id, input) {
   const hireDate = validHireDate(b.hire_date);
   const position = validPosition(b.position);
   const entitlementDays = validEntitlementDays(b.annual_total);
+  const role = String(b.role ?? 'staff');
+  if (!['staff', 'manager'].includes(role)) bad('승인 권한은 직원 또는 실장만 선택하세요.');
+  if (role === 'manager' && !isOwner(user)) denied();
   db.exec('BEGIN IMMEDIATE');
   try {
     const request = db.prepare('SELECT * FROM signup_requests WHERE id=?').get(id);
@@ -321,15 +324,15 @@ function approveSignup(user, id, input) {
       bad('이미 사용 중인 아이디입니다.');
     const result = db.prepare(`INSERT INTO users
       (username,name,role,position,hire_date,status,work_start,work_end,work_days,annual_total,pw_salt,pw_hash)
-      VALUES (?,?,'staff',? ,?,'active',?,?,?,?,?,?)`).run(
-      request.username, request.name, position, hireDate,
+      VALUES (?,?,?,? ,?,'active',?,?,?,?,?,?)`).run(
+      request.username, request.name, role, position, hireDate,
       L.get('work_start'), L.get('work_end'), L.get('work_days'), entitlementDays,
       request.pw_salt, request.pw_hash);
     const userId = Number(result.lastInsertRowid);
     issueBadge(userId);
     saveLeaveEntitlement(user, userId, L.today().slice(0, 4), entitlementDays);
     db.prepare('DELETE FROM signup_requests WHERE id=?').run(id);
-    L.audit(user, 'staff.signup-approve', 'user', userId, `${request.name} 가입 승인`);
+    L.audit(user, 'staff.signup-approve', 'user', userId, `${request.name} ${role} 가입 승인`);
     db.exec('COMMIT');
     return { id: userId };
   } catch (err) {
@@ -952,6 +955,75 @@ function setWeeklySchedule(user, id, body) {
   return getWeeklySchedule(user, id);
 }
 
+function copyWeeklySchedule(user, body) {
+  if (!isManagerUp(user)) denied();
+  const sourceId = Number(body?.source_user_id);
+  const rawTargets = body?.target_user_ids;
+  if (!Number.isSafeInteger(sourceId) || sourceId < 1 ||
+      !Array.isArray(rawTargets) || rawTargets.length < 1 || rawTargets.length > 50)
+    bad('원본 직원과 대상 직원 1~50명을 선택하세요.');
+  const targetIds = rawTargets.map(Number);
+  if (targetIds.some((id) => !Number.isSafeInteger(id) || id < 1) ||
+      new Set(targetIds).size !== targetIds.length || targetIds.includes(sourceId))
+    bad('복사 대상 직원이 중복되었거나 원본 직원과 같습니다.');
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const source = db.prepare('SELECT id,name,role,status FROM users WHERE id=?').get(sourceId);
+    if (!source) throw new HttpError(404, '원본 직원을 찾을 수 없습니다.');
+    requireManagedRole(source.role);
+    if (source.status !== 'active') bad('재직 중인 직원의 근무표만 복사할 수 있습니다.');
+    const rows = db.prepare(`SELECT weekday,is_workday,work_start,work_end
+      FROM staff_weekly_schedules WHERE user_id=? ORDER BY weekday`).all(sourceId);
+    if (rows.length !== 7 || rows.some((row, index) => row.weekday !== index + 1))
+      bad('원본 직원의 요일 근무표를 먼저 설정하세요.');
+    for (const row of rows) {
+      if (![0, 1].includes(row.is_workday)) bad('원본 직원의 근무표를 확인하세요.');
+      if (row.is_workday) {
+        const start = validTime(row.work_start, '원본 출근시간');
+        const end = validTime(row.work_end, '원본 퇴근시간');
+        const minutes = (Number(end.slice(0, 2)) * 60 + Number(end.slice(3)) -
+          Number(start.slice(0, 2)) * 60 - Number(start.slice(3)) + 1440) % 1440;
+        if (!minutes || minutes > 16 * 60) bad('원본 직원의 근무시간을 확인하세요.');
+      }
+    }
+
+    const changed = [];
+    for (const id of targetIds) {
+      const target = db.prepare('SELECT id,name,role,status FROM users WHERE id=?').get(id);
+      if (!target) throw new HttpError(404, '대상 직원을 찾을 수 없습니다.');
+      requireManagedRole(target.role);
+      if (!isOwner(user) && target.role !== 'staff') denied();
+      if (target.status !== 'active') bad(`${target.name}님은 재직 중이 아닙니다.`);
+      const existing = db.prepare(`SELECT weekday,is_workday,work_start,work_end
+        FROM staff_weekly_schedules WHERE user_id=? ORDER BY weekday`).all(id);
+      const unchanged = existing.length === 7 && rows.every((row, index) => {
+        const old = existing[index];
+        return old.weekday === row.weekday && old.is_workday === row.is_workday &&
+          (old.work_start || '') === (row.work_start || '') &&
+          (old.work_end || '') === (row.work_end || '');
+      });
+      if (unchanged) continue;
+      const leave = db.prepare(`SELECT id FROM leave_requests WHERE user_id=?
+        AND (status='pending' OR (status='approved' AND end_date>=?)) LIMIT 1`)
+        .get(id, L.today());
+      if (leave) bad(`${target.name}님에게 신청 또는 승인된 연차가 있습니다. 먼저 확인해 주세요.`);
+      changed.push(id);
+    }
+    const remove = db.prepare('DELETE FROM staff_weekly_schedules WHERE user_id=?');
+    const insert = db.prepare(`INSERT INTO staff_weekly_schedules
+      (user_id,weekday,is_workday,work_start,work_end,updated_by) VALUES (?,?,?,?,?,?)`);
+    for (const id of changed) {
+      remove.run(id);
+      for (const row of rows)
+        insert.run(id, row.weekday, row.is_workday, row.work_start, row.work_end, user.id);
+      L.audit(user, 'schedule.weekly-copy', 'user', id, `${source.name} 직원의 요일 근무표 복사`);
+    }
+    db.exec('COMMIT');
+    return { updated: changed.length, unchanged: targetIds.length - changed.length };
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
 function saveHoliday(user, body) {
   if (!isManagerUp(user)) denied();
   const date = validDate(body.work_date);
@@ -1217,6 +1289,131 @@ function upsertAttendance(user, b) {
   return { ok: true, late_minutes: late };
 }
 
+function listAttendanceCorrections(user, q) {
+  const month = String(q.month || L.thisMonth());
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) bad('조회 월이 올바르지 않습니다.');
+  const own = canViewAll(user) ? '' : ' AND r.user_id=?';
+  const params = canViewAll(user) ? [month] : [month, user.id];
+  return db.prepare(`SELECT r.*,u.name,u.role,m.name AS manager_name,d.name AS decider_name
+    FROM attendance_correction_requests r JOIN users u ON u.id=r.user_id
+    LEFT JOIN users m ON m.id=r.manager_confirmed_by
+    LEFT JOIN users d ON d.id=r.decided_by
+    WHERE substr(r.work_date,1,7)=?${own}
+    ORDER BY r.work_date DESC,r.id DESC`).all(...params);
+}
+
+function createAttendanceCorrection(user, body) {
+  requireManagedRole(user.role);
+  if (user.status !== 'active') denied();
+  const date = validDate(body.work_date);
+  if (date > L.today()) bad('미래 날짜의 출퇴근 수정은 신청할 수 없습니다.');
+  const actualIn = validTime(body.actual_in, '출근시간');
+  const actualOut = body.actual_out ? validTime(body.actual_out, '퇴근시간') : null;
+  const reason = String(body.reason || '').trim();
+  if (!reason || reason.length > 500 || /[\x00-\x1f\x7f]/.test(reason))
+    bad('신청 사유는 1~500자로 입력하세요.');
+  const configured = db.prepare('SELECT COUNT(*) AS n FROM staff_weekly_schedules WHERE user_id=?')
+    .get(user.id).n;
+  if (configured !== 7) bad('직원별 요일 근무표를 먼저 등록하세요.');
+  const schedule = L.effectiveSchedule(user, date);
+  if (!schedule.workday) bad('비근무일은 근무표를 먼저 확인해 주세요.');
+  if (actualOut === actualIn) bad('출퇴근 시각을 확인하세요.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const base = db.prepare(`SELECT id,actual_in,actual_out FROM attendance
+      WHERE user_id=? AND work_date=?`).get(user.id, date);
+    if (base?.actual_in === actualIn && (base?.actual_out || null) === actualOut)
+      bad('현재 기록과 같은 시간입니다.');
+    const pending = db.prepare(`SELECT id FROM attendance_correction_requests
+      WHERE user_id=? AND work_date=? AND status='pending'`).get(user.id, date);
+    if (pending) bad('이 날짜의 출퇴근 수정 신청이 이미 대기 중입니다.');
+    const path = user.role === 'manager' ? 'owner_only' : 'two_stage';
+    const result = db.prepare(`INSERT INTO attendance_correction_requests
+      (user_id,work_date,requested_in,requested_out,base_attendance_id,
+        base_in,base_out,reason,approval_path)
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(user.id,date,actualIn,actualOut,
+      base?.id || null,base?.actual_in || null,base?.actual_out || null,reason,path);
+    const id = Number(result.lastInsertRowid);
+    L.audit(user,'attendance.correction-request','attendance-correction',id,
+      `${date} ${actualIn}~${actualOut || '-'} 신청`);
+    db.exec('COMMIT');
+    return { ok:true,id };
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
+function decideAttendanceCorrection(user, id, body) {
+  if (!isManagerUp(user)) denied();
+  if (!Number.isSafeInteger(id) || id < 1) bad('신청 번호를 확인하세요.');
+  const decision = String(body.status || '');
+  if (!['approved','rejected'].includes(decision)) bad('승인 또는 반려를 선택하세요.');
+  const note = String(body.note || '').trim();
+  if (note.length > 300 || /[\x00-\x1f\x7f]/.test(note)) bad('처리 메모는 300자 이내로 입력하세요.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db.prepare('SELECT * FROM attendance_correction_requests WHERE id=?').get(id);
+    if (!row) throw new HttpError(404,'출퇴근 수정 신청을 찾을 수 없습니다.');
+    const target = db.prepare('SELECT * FROM users WHERE id=?').get(row.user_id);
+    if (!target) throw new HttpError(404,'직원 정보가 없습니다.');
+    requireManagedRole(target.role);
+    if (row.status !== 'pending') bad('이미 처리된 수정 신청입니다.');
+    if (user.role === 'manager') {
+      if (row.approval_path !== 'two_stage' || row.manager_confirmed_at ||
+          target.role !== 'staff' || user.id === row.user_id) denied();
+      if (decision === 'approved') {
+        db.prepare(`UPDATE attendance_correction_requests SET manager_confirmed_by=?,
+          manager_confirmed_at=datetime('now','localtime'),decision_note=? WHERE id=?`)
+          .run(user.id,note,id);
+        L.audit(user,'attendance.correction-manager-confirm','attendance-correction',id,note);
+        db.exec('COMMIT');
+        return {ok:true,status:'pending',stage:'pending_owner'};
+      }
+    } else if (row.approval_path === 'two_stage' && !row.manager_confirmed_at) denied();
+    if (decision === 'rejected') {
+      db.prepare(`UPDATE attendance_correction_requests SET status='rejected',
+        decided_by=?,decided_at=datetime('now','localtime'),decision_note=? WHERE id=?`)
+        .run(user.id,note,id);
+      L.audit(user,'attendance.correction-reject','attendance-correction',id,note);
+      db.exec('COMMIT');
+      return {ok:true,status:'rejected'};
+    }
+    if (user.role !== 'owner') denied();
+    const current = db.prepare(`SELECT * FROM attendance WHERE user_id=? AND work_date=?`)
+      .get(row.user_id,row.work_date);
+    if ((current?.id || null) !== (row.base_attendance_id || null) ||
+        (current?.actual_in || null) !== (row.base_in || null) ||
+        (current?.actual_out || null) !== (row.base_out || null))
+      bad('신청 후 출퇴근 기록이 변경되었습니다. 새로 신청해 주세요.');
+    const result = upsertAttendance(user,{
+      user_id:row.user_id,work_date:row.work_date,
+      scheduled_in:current?.scheduled_in || undefined,
+      actual_in:row.requested_in,actual_out:row.requested_out,
+      late_reason:current?.late_reason || '',note:current?.note || '',
+    });
+    db.prepare(`UPDATE attendance_correction_requests SET status='approved',
+      decided_by=?,decided_at=datetime('now','localtime'),decision_note=? WHERE id=?`)
+      .run(user.id,note,id);
+    L.audit(user,'attendance.correction-approve','attendance-correction',id,
+      `${target.name} ${row.work_date} ${row.requested_in}~${row.requested_out || '-'} ${note}`);
+    db.exec('COMMIT');
+    return {...result,status:'approved'};
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
+function cancelAttendanceCorrection(user, id) {
+  requireManagedRole(user.role);
+  if (!Number.isSafeInteger(id) || id < 1) bad('신청 번호를 확인하세요.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = db.prepare(`UPDATE attendance_correction_requests SET status='canceled',
+      decided_by=?,decided_at=datetime('now','localtime')
+      WHERE id=? AND user_id=? AND status='pending'`).run(user.id,id,user.id);
+    if (!result.changes) bad('취소할 수 있는 출퇴근 수정 신청이 없습니다.');
+    L.audit(user,'attendance.correction-cancel','attendance-correction',id,'');
+    db.exec('COMMIT');
+    return {ok:true,status:'canceled'};
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
 /* ------------------------------ 환자 운영지표 ------------------------------ */
 
 const STAT_FIELDS = ['new_patients', 'registered', 'visited', 'canceled', 'noshow', 'revisit',
@@ -1334,8 +1531,10 @@ module.exports = {
   listLeave, createLeave, listOvertime, overtimeSummary, createOvertime, decide, cancelRequest,
   listSchedule, saveHoliday, deleteHoliday, saveScheduleOverride, deleteScheduleOverride,
   getHolidayYear, importHolidayYear, confirmHolidayYear, parseKasiHolidays,
-  clinicHours, getWeeklySchedule, setWeeklySchedule,
+  clinicHours, getWeeklySchedule, setWeeklySchedule, copyWeeklySchedule,
   attendanceContext, listLateReviews, decideLateReview, listAttendance, checkIn, checkOut, upsertAttendance,
+  listAttendanceCorrections, createAttendanceCorrection, decideAttendanceCorrection,
+  cancelAttendanceCorrection,
   listStats, saveStat, importStats, monthlyStats,
   getSettings, putSettings, auditLog, isManagerUp, isOwner, canViewAll, canApprove,
 };

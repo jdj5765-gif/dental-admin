@@ -145,6 +145,9 @@ export async function approveSignup(actor: User, idInput: unknown, input: any) {
   const hireDate = validDate(input?.hire_date);
   const position = text(input?.position ?? '', 80, '직책');
   const annual = validDays(input?.annual_total);
+  const role = String(input?.role ?? 'staff');
+  if (role !== 'staff' && role !== 'manager') bad('승인 권한은 직원 또는 실장만 선택하세요.');
+  if (role === 'manager' && !owner(actor)) denied();
   return sql.begin(async (tx: any) => {
     const rows = await tx`select * from dental_hr.signup_requests where id=${id} for update`;
     const request = rows[0];
@@ -152,7 +155,7 @@ export async function approveSignup(actor: User, idInput: unknown, input: any) {
     const user = await tx`insert into dental_hr.users
       (username,name,role,position,hire_date,status,work_start,work_end,work_days,
         annual_total,pw_salt,pw_hash,pw_iterations)
-      select ${request.username},${request.name},'staff',${position},${hireDate},'active',
+      select ${request.username},${request.name},${role},${position},${hireDate},'active',
         (select value from dental_hr.settings where key='work_start'),
         (select value from dental_hr.settings where key='work_end'),
         (select value from dental_hr.settings where key='work_days'),
@@ -164,7 +167,8 @@ export async function approveSignup(actor: User, idInput: unknown, input: any) {
     await tx`insert into dental_hr.attendance_badges (user_id,token)
       values (${userId},${'DBA1.' + newToken()})`;
     await tx`delete from dental_hr.signup_requests where id=${id}`;
-    await audit(tx, actor, 'staff.signup-approve', 'user', userId, `${request.name} 가입 승인`);
+    await audit(tx, actor, 'staff.signup-approve', 'user', userId,
+      `${request.name} ${role} 가입 승인`);
     return { id: userId };
   });
 }
@@ -265,5 +269,70 @@ export async function putWeeklySchedule(actor: User, idInput: unknown, input: an
     await audit(tx,actor,'staff.weekly-schedule','user',id,'요일별 근무표 변경');
   });
   return getWeeklySchedule(actor,id);
+}
+
+export async function copyWeeklySchedule(actor: User, input: any) {
+  if (!managerUp(actor)) denied();
+  const sourceId = numberId(input?.source_user_id);
+  const rawTargets = input?.target_user_ids;
+  if (!Array.isArray(rawTargets) || rawTargets.length < 1 || rawTargets.length > 50)
+    bad('대상 직원을 1~50명 선택하세요.');
+  const targetIds = rawTargets.map(numberId);
+  if (new Set(targetIds).size !== targetIds.length || targetIds.includes(sourceId))
+    bad('복사 대상 직원이 중복되었거나 원본 직원과 같습니다.');
+  return sql.begin(async (tx: any) => {
+    // Lock users in a consistent order before checking any schedule or leave state.
+    const users = new Map<number, any>();
+    for (const id of [sourceId, ...targetIds].sort((a, b) => a - b)) {
+      const found = await tx`select id,name,role,status from dental_hr.users where id=${id} for update`;
+      if (!found[0]) throw new HttpError(404, '직원을 찾을 수 없습니다.');
+      users.set(id, found[0]);
+    }
+    const source = users.get(sourceId);
+    requireManagedRole(source.role);
+    if (source.status !== 'active') bad('재직 중인 직원의 근무표만 복사할 수 있습니다.');
+    const saved = await tx`select weekday,is_workday,work_start,work_end
+      from dental_hr.staff_weekly_schedules where user_id=${sourceId} order by weekday`;
+    if (saved.length !== 7 || saved.some((row: any, index: number) => Number(row.weekday) !== index + 1))
+      bad('원본 직원의 요일 근무표를 먼저 설정하세요.');
+    const rows = saved.map((row: any) => ({
+      weekday: Number(row.weekday), is_workday: Boolean(row.is_workday),
+      work_start: row.is_workday ? validTime(row.work_start) : null,
+      work_end: row.is_workday ? validTime(row.work_end) : null,
+    }));
+    for (const row of rows) if (row.is_workday &&
+        (row.work_start === row.work_end || durationMinutes(row.work_start, row.work_end) > 16 * 60))
+      bad('원본 직원의 근무시간을 확인하세요.');
+
+    const changed: number[] = [];
+    for (const id of targetIds) {
+      const target = users.get(id);
+      requireManagedRole(target.role);
+      if (!owner(actor) && target.role !== 'staff') denied();
+      if (target.status !== 'active') bad(`${target.name}님은 재직 중이 아닙니다.`);
+      const existing = await tx`select weekday,is_workday,work_start,work_end
+        from dental_hr.staff_weekly_schedules where user_id=${id} order by weekday`;
+      const unchanged = existing.length === 7 && rows.every((row: any, index: number) => {
+        const old = existing[index];
+        return Number(old.weekday) === row.weekday && Boolean(old.is_workday) === row.is_workday &&
+          String(old.work_start || '') === String(row.work_start || '') &&
+          String(old.work_end || '') === String(row.work_end || '');
+      });
+      if (unchanged) continue;
+      const leave = await tx`select id from dental_hr.leave_requests where user_id=${id}
+        and (status='pending' or (status='approved' and end_date>=${today()})) limit 1`;
+      if (leave[0]) bad(`${target.name}님에게 신청 또는 승인된 연차가 있습니다. 먼저 확인해 주세요.`);
+      changed.push(id);
+    }
+    for (const id of changed) {
+      await tx`delete from dental_hr.staff_weekly_schedules where user_id=${id}`;
+      for (const row of rows) await tx`insert into dental_hr.staff_weekly_schedules
+        (user_id,weekday,is_workday,work_start,work_end)
+        values (${id},${row.weekday},${row.is_workday},${row.work_start},${row.work_end})`;
+      await audit(tx, actor, 'staff.weekly-schedule-copy', 'user', id,
+        `${source.name} 직원의 요일 근무표 복사`);
+    }
+    return { updated: changed.length, unchanged: targetIds.length - changed.length };
+  });
 }
 

@@ -49,6 +49,11 @@ test('signup approval opens for PostgreSQL bigint IDs returned as strings', asyn
 
   approve.onclick();
   assert.match(element('#modal').innerHTML, /가입 직원 가입 승인/);
+  assert.match(element('#modal').innerHTML, /<option value="manager">실장<\/option>/);
+  context.__app.S.me.role = 'manager';
+  await context.__app.PAGES.staff(element('#view'));
+  approve.onclick();
+  assert.doesNotMatch(element('#modal').innerHTML, /<option value="manager">/);
   await reject.onclick();
   assert.equal(rejectPrompted, true);
 });

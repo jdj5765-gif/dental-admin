@@ -199,13 +199,13 @@ export async function checkOut(actor: User) {
   });
   return {ok:true,time:stamp.time};
 }
-export async function upsertAttendance(actor: User,input: any) {
+export async function upsertAttendanceInTransaction(actor: User,input: any,tx: any) {
   if (!managerUp(actor)) denied();
-  const id=numberId(input?.user_id), target=await getUser(id);
+  const id=numberId(input?.user_id), target=await getUser(id,tx);
   if (!target) bad('직원과 날짜를 확인하세요.');
   requireManagedRole(target!.role);
-  const date=validDate(input?.work_date), schedule=await scheduleFor(target!,date);
-  await requireStaffSchedule(target!,schedule);
+  const date=validDate(input?.work_date), schedule=await scheduleFor(target!,date,tx);
+  await requireStaffSchedule(target!,schedule,tx);
   const scheduled=validTime(input?.scheduled_in || schedule.work_start || target!.work_start);
   const actualIn=input?.actual_in ? validTime(input.actual_in) : null;
   const actualOut=input?.actual_out ? validTime(input.actual_out) : null;
@@ -216,10 +216,10 @@ export async function upsertAttendance(actor: User,input: any) {
     bad('출퇴근 시간은 24시간 이내여야 합니다.');
   const late=actualInAt && schedule.is_workday
     ? Math.max(0,Math.floor((actualInAt.getTime()-
-       scheduledStartAt(date,scheduled).getTime())/60000)-Number(await setting('late_grace_minutes')||0)) : 0;
+       scheduledStartAt(date,scheduled).getTime())/60000)-Number(await setting('late_grace_minutes',tx)||0)) : 0;
   const reason=text(input?.late_reason??'',300,'지각 사유');
   const note=text(input?.note??'',500,'메모');
-  const result=await sql.begin(async (tx:any)=>{
+  const result=await (async ()=>{
     await tx`select id from dental_hr.users where id=${id} for update`;
     const previous=(await tx`select * from dental_hr.attendance
       where user_id=${id} and work_date=${date} for update`)[0];
@@ -251,8 +251,13 @@ export async function upsertAttendance(actor: User,input: any) {
     await audit(tx,actor,'attendance.edit','attendance',`${target!.name}/${date}`,
       `${actualIn||'-'}~${actualOut||'-'} 지각 ${late}분`);
     return {lateReviewReset,overtimeReviewReset:overtime.reviewReset};
-  });
+  })();
   return {ok:true,late_minutes:late,late_review_reset:result.lateReviewReset,
     overtime_review_reset:result.overtimeReviewReset};
+}
+
+export async function upsertAttendance(actor: User,input: any) {
+  if (!managerUp(actor)) denied();
+  return sql.begin((tx:any)=>upsertAttendanceInTransaction(actor,input,tx));
 }
 

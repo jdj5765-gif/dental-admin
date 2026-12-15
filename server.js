@@ -132,6 +132,7 @@ async function route(req, res, url) {
     case 'GET /api/dashboard':        return send(res, 200, A.dashboard(user, q));
     case 'GET /api/staff':            return send(res, 200, A.listStaff(user, q));
     case 'POST /api/staff':           return send(res, 200, A.createStaff(user, body));
+    case 'POST /api/weekly-schedules/bulk': return send(res, 200, A.copyWeeklySchedule(user, body));
     case 'GET /api/signup-requests':  return send(res, 200, A.listSignupRequests(user));
     case 'GET /api/leave':            return send(res, 200, A.listLeave(user, q));
     case 'POST /api/leave':           return send(res, 200, A.createLeave(user, body));
@@ -139,6 +140,10 @@ async function route(req, res, url) {
     case 'GET /api/overtime/summary': return send(res, 200, A.overtimeSummary(user));
     case 'POST /api/overtime':        return send(res, 200, A.createOvertime(user, body));
     case 'GET /api/attendance':       return send(res, 200, A.listAttendance(user, q));
+    case 'GET /api/attendance-corrections':
+      return send(res, 200, A.listAttendanceCorrections(user, q));
+    case 'POST /api/attendance-corrections':
+      return send(res, 200, A.createAttendanceCorrection(user, body));
     case 'GET /api/late-reviews':     return send(res, 200, A.listLateReviews(user, q));
     case 'GET /api/schedule':         return send(res, 200, A.listSchedule(user, q));
     case 'GET /api/clinic-hours':      return send(res, 200, A.clinicHours());
@@ -194,6 +199,10 @@ async function route(req, res, url) {
   }
   if (seg[1] === 'late-reviews' && id && seg[3] === 'decide' && seg.length === 4 && method === 'POST')
     return send(res, 200, A.decideLateReview(user, id, body));
+  if (seg[1] === 'attendance-corrections' && id && seg.length === 4 && method === 'POST') {
+    if (seg[3] === 'decide') return send(res, 200, A.decideAttendanceCorrection(user, id, body));
+    if (seg[3] === 'cancel') return send(res, 200, A.cancelAttendanceCorrection(user, id));
+  }
 
   return send(res, 404, { error: '없는 경로입니다.' });
 }

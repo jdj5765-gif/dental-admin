@@ -1,7 +1,7 @@
 import { login, logout, signup, userFromToken } from './auth.ts';
 import {
   approveSignup, changePassword, createStaff, getEntitlement, listStaff,
-  getWeeklySchedule, putWeeklySchedule, rejectSignup, setEntitlement,
+  copyWeeklySchedule, getWeeklySchedule, putWeeklySchedule, rejectSignup, setEntitlement,
   signupRequests, updateStaff,
 } from './staff.ts';
 import { dashboard, canApprove } from './dashboard.ts';
@@ -9,6 +9,8 @@ import {
   checkIn, checkOut, createScannerSession, getBadge, listAttendance, logoutScanner,
   revokeScanners, rotateBadge, scanAttendance, upsertAttendance,
 } from './attendance.ts';
+import { cancelAttendanceCorrection, createAttendanceCorrection,
+  decideAttendanceCorrection, listAttendanceCorrections } from './correction.ts';
 import { cancelRequest, createLeave, createOvertime, decide, listLeave,
   listOvertime, overtimeSummary, qualifyRecordedOvertime } from './leave.ts';
 import { decideLateReview, listLateReviews } from './late.ts';
@@ -90,6 +92,7 @@ async function route(req: Request, url: URL) {
     case 'GET /api/staff': return listStaff(user,url.searchParams.get('all')==='1',
       url.searchParams.get('year'));
     case 'POST /api/staff': return createStaff(user,input);
+    case 'POST /api/weekly-schedules/bulk': return copyWeeklySchedule(user,input);
     case 'GET /api/signup-requests': return signupRequests(user);
     case 'GET /api/leave': return listLeave(user,url.searchParams);
     case 'POST /api/leave': return createLeave(user,input);
@@ -102,6 +105,10 @@ async function route(req: Request, url: URL) {
     case 'GET /api/late-reviews': return listLateReviews(user,url.searchParams);
     case 'GET /api/attendance': return listAttendance(user,url.searchParams);
     case 'POST /api/attendance': return upsertAttendance(user,input);
+    case 'GET /api/attendance-corrections':
+      return listAttendanceCorrections(user,url.searchParams);
+    case 'POST /api/attendance-corrections':
+      return createAttendanceCorrection(user,input);
     case 'POST /api/attendance/check-in': return checkIn(user);
     case 'POST /api/attendance/check-out': return checkOut(user);
     case 'GET /api/settings': return getSettings(user);
@@ -123,6 +130,11 @@ async function route(req: Request, url: URL) {
   }
   if (segments[1] === 'schedule-overrides' && id && segments.length === 3 &&
       method === 'DELETE') return deleteOverride(user,id);
+  if (segments[1] === 'attendance-corrections' && id && segments.length === 4 &&
+      method === 'POST') {
+    if (segments[3] === 'decide') return decideAttendanceCorrection(user,id,input);
+    if (segments[3] === 'cancel') return cancelAttendanceCorrection(user,id);
+  }
   if (segments[1] === 'staff' && id) {
     if (segments[3] === 'weekly-schedule' && segments.length === 4) {
       if (method === 'GET') return getWeeklySchedule(user,id);

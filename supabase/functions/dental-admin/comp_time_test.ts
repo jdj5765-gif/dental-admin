@@ -1,4 +1,13 @@
-import { actualUsageMinutes } from './comp_time_math.ts';
+import { actualUsageMinutes, availableMinutes, isTenMinuteRequest } from './comp_time_math.ts';
+
+Deno.test('every approved minute earns one minute, while requests use ten-minute steps',()=>{
+  if (availableMinutes(17,10,0)!==7) throw new Error('partial minutes were discarded');
+  if (availableMinutes(27,10,10)!==7) throw new Error('credit was not spent 1:1');
+  for (const amount of [10,20,120])
+    if (!isTenMinuteRequest(amount)) throw new Error(`${amount} should be requestable`);
+  for (const amount of [0,7,17,21,10.5])
+    if (isTenMinuteRequest(amount)) throw new Error(`${amount} must not be requestable`);
+});
 
 Deno.test('approved early departure spends only the actual early minutes',()=>{
   const end=new Date('2026-12-04T10:00:00Z'); // 19:00 KST

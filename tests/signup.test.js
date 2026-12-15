@@ -71,9 +71,11 @@ test('staff signup remains pending until manager approval', async (t) => {
   assert.equal((await request('POST', `/api/signup-requests/${pending.id}/approve`, { hire_date: '2026-02-30' }, ownerAuth)).status, 400);
   assert.equal((await request('POST', `/api/signup-requests/${pending.id}/approve`,
     { hire_date: '2026-02-01', annual_total: 1000 }, ownerAuth)).status, 400);
+  assert.equal((await request('POST', `/api/signup-requests/${pending.id}/approve`,
+    { hire_date: '2026-02-01', role: 'owner', annual_total: 15 }, ownerAuth)).status, 400);
 
   const approved = await request('POST', `/api/signup-requests/${pending.id}/approve`,
-    { hire_date: '2026-02-01', position: '위생사', role: 'owner', annual_total: 15 }, ownerAuth);
+    { hire_date: '2026-02-01', position: '위생사', annual_total: 15 }, ownerAuth);
   assert.equal(approved.status, 200);
   assert.ok(approved.data.id);
   const user = db.prepare('SELECT role,status,position,hire_date,annual_total FROM users WHERE id=?').get(approved.data.id);
@@ -89,6 +91,29 @@ test('staff signup remains pending until manager approval', async (t) => {
   assert.equal(activeLogin.data.user.role, 'staff');
   assert.equal((await request('GET', `/api/staff/${approved.data.id}/badge`, null,
     `Bearer ${activeLogin.data.token}`)).status, 200);
+
+  assert.equal((await request('POST', '/api/signup', {
+    username: 'self_manager', name: '가입 실장', password: 'pass12345', role: 'manager',
+  })).status, 200);
+  const managerRequestId = db.prepare('SELECT id FROM signup_requests WHERE username=?').get('self_manager').id;
+  const managerApproval = await request('POST', `/api/signup-requests/${managerRequestId}/approve`,
+    { hire_date: '2026-02-02', role: 'manager', annual_total: 15 }, ownerAuth);
+  assert.equal(managerApproval.status, 200);
+  assert.equal(db.prepare('SELECT role FROM users WHERE id=?').get(managerApproval.data.id).role, 'manager');
+  const managerLogin = await request('POST', '/api/login',
+    { username: 'self_manager', password: 'pass12345' });
+  assert.equal(managerLogin.data.user.role, 'manager');
+  const managerAuth = `Bearer ${managerLogin.data.token}`;
+  assert.equal((await request('POST', '/api/signup', {
+    username: 'managed_signup', name: '실장 승인 직원', password: 'pass12345',
+  })).status, 200);
+  const managedRequestId = db.prepare('SELECT id FROM signup_requests WHERE username=?').get('managed_signup').id;
+  assert.equal((await request('POST', `/api/signup-requests/${managedRequestId}/approve`,
+    { hire_date: '2026-02-03', role: 'manager', annual_total: 15 }, managerAuth)).status, 403);
+  const managedApproval = await request('POST', `/api/signup-requests/${managedRequestId}/approve`,
+    { hire_date: '2026-02-03', role: 'staff', annual_total: 15 }, managerAuth);
+  assert.equal(managedApproval.status, 200);
+  assert.equal(db.prepare('SELECT role FROM users WHERE id=?').get(managedApproval.data.id).role, 'staff');
 
   assert.equal((await request('POST', '/api/signup', {
     username: 'reject_me', name: '거절 직원', password: 'pass12345',

@@ -12,9 +12,12 @@ Deno.test('compensatory leave migration defaults off and enforces request limits
     await db.exec("insert into dental_hr.overtime_requests (user_id,work_date,start_time,end_time,minutes,status) values (1,'2026-12-04','19:00','20:00',60,'approved')");
     await db.exec("insert into dental_hr.overtime_requests (user_id,work_date,start_time,end_time,minutes,status) values (1,'2026-12-03','19:00','19:45',45,'recorded')");
     await db.exec("insert into dental_hr.overtime_requests (user_id,work_date,start_time,end_time,minutes,status) values (1,'2026-12-02','19:00','19:30',30,'pending')");
-    await db.exec("update dental_hr.comp_time_policy set agreement_confirmed_at=now(),agreement_effective_date='2026-12-04' where singleton=true");
+    await db.exec("insert into dental_hr.overtime_requests (user_id,work_date,start_time,end_time,minutes,status) values (1,'2026-12-14','19:00','19:17',17,'approved')");
+    await db.exec("update dental_hr.comp_time_policy set agreement_confirmed_at=now(),agreement_effective_date='2026-12-14' where singleton=true");
     const tracked=await db.query<{n:number}>("select coalesce(sum(minutes),0)::integer as n from dental_hr.overtime_requests where status in ('approved','recorded')");
-    if (tracked.rows[0].n!==105) throw new Error('raw approved overtime did not include all dates and exclude pending time');
+    if (tracked.rows[0].n!==122) throw new Error('raw approved overtime did not include all dates and exclude pending time');
+    const earned=await db.query<{n:number}>("select coalesce(sum(minutes),0)::integer as n from dental_hr.overtime_requests where user_id=1 and status='approved' and work_date>='2026-12-14'::date");
+    if (earned.rows[0].n!==17) throw new Error('approved 17 minutes did not earn 17 minutes after the effective date');
     let badQualified=false;
     try { await db.exec('update dental_hr.overtime_requests set qualified_minutes=61'); }
     catch { badQualified=true; }
