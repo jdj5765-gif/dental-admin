@@ -140,7 +140,7 @@ function renderRecovery(kind) {
       <div class="login-hint">${username
         ? '관리자가 인사관리 → 직원 화면에서 아이디를 확인한 뒤 본인에게 안내합니다.'
         : '기존 비밀번호는 확인할 수 없습니다. 관리자가 인사관리 → 직원 화면에서 임시 비밀번호를 설정해 드립니다. 기존 로그인과 해당 계정으로 연결한 스캔 기기는 해제되며, 다음 로그인에서 새 비밀번호로 변경해야 합니다.'}</div>
-      <p class="auth-help">대표원장 계정은 실장이 재설정할 수 없습니다. 별도 본인 확인이 필요합니다.</p>
+      <p class="auth-help">대표원장 계정은 실장이 재설정할 수 없습니다.<br />별도 본인 확인이 필요합니다.</p>
       <button class="auth-switch" id="backLogin" type="button">로그인으로 돌아가기</button>
     </div></div>`;
   $('#backLogin').onclick = () => renderLogin();
