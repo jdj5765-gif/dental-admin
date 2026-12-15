@@ -58,6 +58,9 @@ svg { flex: 0 0 auto; }
 }
 .auth-switch { display: block; margin: 18px auto 0; padding: 4px 8px; border: 0; background: none; color: var(--brand); font-size: 14px; font-weight: 700; cursor: pointer; }
 .auth-switch:hover { text-decoration: underline; }
+.auth-recovery-links { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 14px; color: var(--muted); }
+.auth-recovery-links button { padding: 3px 2px; border: 0; background: transparent; color: var(--brand); font-size: 13px; font-weight: 700; }
+.auth-recovery-links button:hover { text-decoration: underline; }
 .auth-help { margin: 7px 0 0; color: var(--muted); text-align: center; font-size: 13px; }
 .auth-message { background: #e6f7ee; color: #087f49; border-radius: 10px; padding: 10px 12px; font-size: 13px; margin: 0 0 16px; }
 

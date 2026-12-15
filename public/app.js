@@ -103,11 +103,14 @@ function renderLogin(message = '') {
         <label class="field"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" required /></label>
         <label class="remember-choice"><input name="remember" type="checkbox" />로그인 유지하기 (7일)</label>
         <button class="btn" style="width:100%;margin-top:4px">로그인</button>
+        <div class="auth-recovery-links"><button type="button" id="findUsername">아이디 찾기</button><span aria-hidden="true">·</span><button type="button" id="findPassword">비밀번호 찾기</button></div>
         <button class="auth-switch" id="showSignup" type="button">회원가입</button>
         <p class="auth-help">대표원장 또는 실장 승인 후 사용할 수 있습니다.</p>
       </form>
     </div>`;
   $('#showSignup').onclick = renderSignup;
+  $('#findUsername').onclick = () => renderRecovery('username');
+  $('#findPassword').onclick = () => renderRecovery('password');
   $('#loginForm').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -125,6 +128,22 @@ function renderLogin(message = '') {
       await boot();
     } catch (err) { toast(err.message, true); }
   };
+}
+
+function renderRecovery(kind) {
+  const username = kind === 'username';
+  $('#root').innerHTML = `
+    <div class="login-wrap"><div class="login-card">
+      <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
+      <h1>${username ? '아이디 찾기' : '비밀번호 찾기'}</h1>
+      <p class="sub">본인 확인을 위해 실장 또는 대표원장에게 문의해 주세요.</p>
+      <div class="login-hint">${username
+        ? '관리자가 인사관리 → 직원 화면에서 아이디를 확인한 뒤 본인에게 안내합니다.'
+        : '기존 비밀번호는 확인할 수 없습니다. 관리자가 인사관리 → 직원 화면에서 임시 비밀번호를 설정해 드립니다. 기존 로그인과 해당 계정으로 연결한 스캔 기기는 해제되며, 다음 로그인에서 새 비밀번호로 변경해야 합니다.'}</div>
+      <p class="auth-help">대표원장 계정은 실장이 재설정할 수 없습니다. 별도 본인 확인이 필요합니다.</p>
+      <button class="auth-switch" id="backLogin" type="button">로그인으로 돌아가기</button>
+    </div></div>`;
+  $('#backLogin').onclick = () => renderLogin();
 }
 
 function renderSignup() {
@@ -581,7 +600,7 @@ const PAGES = {
             ${canEdit(u) ? `<button class="btn ghost sm" data-edit="${u.id}">수정</button>` : ''}
             ${canEdit(u) && ['manager','staff'].includes(u.role) ? `<button class="btn ghost sm" data-weekly="${u.id}">요일 근무표</button>` : ''}
             ${canEdit(u) && ['manager','staff'].includes(u.role) ? `<button class="btn ghost sm" data-entitlement="${u.id}">연차 지급</button>` : ''}
-            ${canReset(u) ? `<button class="btn ghost sm" data-pw="${u.id}">비밀번호</button>` : ''}
+            ${canReset(u) ? `<button class="btn ghost sm" data-pw="${u.id}">${u.id === S.me.id ? '비밀번호 변경' : '비밀번호 재설정'}</button>` : ''}
             ${canEdit(u) && u.status === 'active' && u.id !== S.me.id ? `<button class="btn ghost sm" data-quit="${u.id}" data-name="${esc(u.name)}">퇴사</button>` : ''}
           </td></tr>`).join('') || '<tr><td colspan="10" class="empty">등록된 직원이 없습니다. 오른쪽 위 ＋ 직원 등록 버튼을 눌러 추가하세요.</td></tr>'}</tbody>
       </table></div></div>`;
@@ -661,15 +680,18 @@ const PAGES = {
       b.onclick = () => entitlementForm(rows.find((r) => r.id === Number(b.dataset.entitlement)));
     });
     $$('[data-pw]').forEach((b) => {
-      b.onclick = () => modal('비밀번호 변경',
-        '<label class="field"><span>새 비밀번호 (8자 이상)</span><input name="password" type="password" required minlength="8" /></label>',
+      b.onclick = () => {
+        const own = Number(b.dataset.pw) === S.me.id;
+        modal(own ? '비밀번호 변경' : '임시 비밀번호 설정',
+        `${own ? '' : '<p class="sub-desc">본인을 확인한 뒤 임시 비밀번호를 전달해 주세요. 저장하면 기존 로그인과 해당 계정으로 연결한 스캔 기기가 해제되며, 다음 로그인에서 본인이 비밀번호를 변경해야 합니다.</p>'}
+        <label class="field"><span>${own ? '새 비밀번호' : '임시 비밀번호'} (8자 이상)</span><input name="password" type="password" autocomplete="new-password" required minlength="8" /></label>`,
         async (data, close) => {
           await api('POST', `/api/staff/${b.dataset.pw}/password`, data);
           close();
-          const own = Number(b.dataset.pw) === S.me.id;
           if (own) logoutLocal();
-          toast(own ? '비밀번호를 변경했습니다. 다시 로그인해 주세요.' : '비밀번호를 변경하고 기존 로그인·스캔 기기 연결을 해제했습니다.');
+          toast(own ? '비밀번호를 변경했습니다. 다시 로그인해 주세요.' : '임시 비밀번호를 설정했습니다. 기존 로그인과 해당 계정의 스캔 기기 연결을 해제했습니다.');
         });
+      };
     });
   },
 
