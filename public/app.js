@@ -776,7 +776,6 @@ const PAGES = {
           ${!compTime.enabled && S.me.role === 'owner' && !isDemoViewer()
             ? '<button class="btn" id="confirmCompPolicy">적용 시작일 확인</button>' : ''}
         </div>
-        <p class="sub-desc">법정 추가근무 수당은 별도로 지급합니다. 승인된 추가근무 1분을 조기퇴근 1분으로 적립하며, 신청은 10분 단위입니다.${compTime.effective_date ? ` 적용 시작일: ${esc(compTime.effective_date)}.` : ''}</p>
         ${!compTime.enabled ? '<div class="note">조기퇴근 제도 적용일 확인 전입니다.</div>' : ''}
         ${['manager','staff'].includes(S.me.role) ? `<div class="grid g3">
           ${tile('적립', hm(compTime.balance.earned_minutes), '')}
