@@ -1,6 +1,7 @@
 import { audit, sql } from './db.ts';
 import { bad, denied, managerUp, validYear, type User } from './utils.ts';
 import { parseKasiHolidays } from './kasi.ts';
+import { loadHolidayYearAutomatically } from './holiday_import.ts';
 
 const KASI = 'https://astro.kasi.re.kr/kor/life/post/calendarData?search_year=';
 
@@ -15,8 +16,18 @@ export async function requireHolidayYear(year: string, db:any=sql) {
   const rows=await db`select reviewed_at from dental_hr.holiday_years where year=${year}`;
   if (!rows[0]?.reviewed_at) bad(`${year}년 공휴일을 불러오고 실장 또는 대표원장이 확인해야 합니다.`);
 }
+export async function ensureKasiHolidays(actor:User,yearInput:unknown) {
+  const year=validYear(yearInput);
+  return loadHolidayYearAutomatically(
+    ()=>holidayYear(year) as Promise<{fetched_at:unknown;ever_reviewed:boolean}>,
+    ()=>loadKasiHolidays(actor,year),
+  );
+}
 export async function importKasiHolidays(actor:User,yearInput:unknown) {
   if (!managerUp(actor)) denied();
+  return loadKasiHolidays(actor,yearInput);
+}
+async function loadKasiHolidays(actor:User,yearInput:unknown) {
   const year=validYear(yearInput), url=KASI+year;
   const existing=await holidayYear(year);
   if (existing.ever_reviewed) bad('확인 이력이 있는 연도입니다. 수정이 필요하면 휴무일을 직접 편집하세요.');

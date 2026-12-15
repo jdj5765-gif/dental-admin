@@ -1,5 +1,5 @@
 import { sql, audit, settings } from './db.ts';
-import { holidayYear } from './holidays.ts';
+import { ensureKasiHolidays } from './holidays.ts';
 import {
   asDate, bad, canViewAll, denied, durationMinutes, HttpError, managerUp, monthBounds,
   numberId, owner, requireManagedRole, text, validDate, validDays, validMonth, validTime, type User,
@@ -63,6 +63,7 @@ export async function auditLog(actor: User, query: URLSearchParams) {
 }
 export async function getSchedule(actor: User, monthInput: unknown) {
   const month=validMonth(monthInput), bounds=monthBounds(month);
+  const holidayImport=await ensureKasiHolidays(actor,month.slice(0,4));
   const holidays=await sql`select work_date,name,closed,note,source,source_url,fetched_at,updated_at
     from dental_hr.clinic_holidays where work_date>=${bounds.start}
       and work_date<${bounds.end} order by work_date`;
@@ -75,7 +76,7 @@ export async function getSchedule(actor: User, monthInput: unknown) {
       join dental_hr.users u on u.id=o.user_id
       where o.work_date>=${bounds.start} and o.work_date<${bounds.end}
         and o.user_id=${actor.id} order by o.work_date`;
-  return {month,holiday_year:await holidayYear(month.slice(0,4)),
+  return {month,holiday_year:holidayImport.year,holiday_import_error:holidayImport.error,
     holidays:holidays.map((r:any)=>({...r,work_date:asDate(r.work_date)})),
     overrides:overrides.map((r:any)=>({...r,id:Number(r.id),user_id:Number(r.user_id),
       work_date:asDate(r.work_date)}))};

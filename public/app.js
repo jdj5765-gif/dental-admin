@@ -887,10 +887,10 @@ const PAGES = {
       ${monthToolbar(canManage ? '<button class="btn" id="addHoliday">휴무일 등록</button><button class="btn yellow" id="addOverride">직원별 일정 등록</button>' : '')}
       <div class="card note">
         <b>${esc(S.month.slice(0, 4))}년 공휴일 ${data.holiday_year?.reviewed_at ? '확인 완료' : '확인 필요'}</b> ·
-        ${data.holiday_year?.fetched_at ? `한국천문연구원 자료 ${esc(data.holiday_year.fetched_at.slice(0, 10))} 가져옴 · ${data.holiday_year.import_count}일` : '자동 자료를 아직 가져오지 않았습니다.'}
+        ${data.holiday_year?.fetched_at ? `한국천문연구원 자료 ${esc(data.holiday_year.fetched_at.slice(0, 10))} 자동으로 가져옴 · 최초 ${data.holiday_year.import_count}일` : '공휴일 자료를 아직 가져오지 못했습니다.'}
         ${data.holiday_year?.provisional ? ' · 잠정 자료이므로 변경 가능성을 확인하세요.' : ''}
-        ${canManage ? `<div style="margin-top:10px"><button class="btn ghost sm" id="importHolidays" ${data.holiday_year?.reviewed_by ? 'disabled' : ''}>한국 공휴일 가져오기</button>
-          <button class="btn ok sm" id="confirmHolidays" ${data.holiday_year?.reviewed_at ? 'disabled' : ''}>올해 공휴일 확인</button></div>` : ''}
+        ${data.holiday_import_error ? `<p class="sub-desc">${esc(data.holiday_import_error)}</p>` : ''}
+        ${canManage ? `<div style="margin-top:10px"><button class="btn ok sm" id="confirmHolidays" ${data.holiday_year?.reviewed_at || !data.holiday_year?.fetched_at ? 'disabled' : ''}>올해 공휴일 확인</button></div>` : ''}
       </div>
       <div class="card note">직원별 일정이 없으면 치과 운영시간을 기준으로 근무시간을 자동 적용합니다. 특정 직원의 반복 근무시간이나 날짜별 예외만 따로 등록하세요. 출근 여부는 QR 기록으로 확인합니다.</div>
       <div class="card">
@@ -920,14 +920,6 @@ const PAGES = {
       </div>`;
     bindMonth();
     if (!canManage) return;
-    $('#importHolidays').onclick = async () => {
-      const year = S.month.slice(0, 4);
-      try {
-        const result = await api('POST', `/api/holiday-years/${year}/import`);
-        toast(`${year}년 공휴일 ${result.imported}일을 가져왔습니다. 목록 확인 후 연간 확인을 눌러 주세요.`);
-        render();
-      } catch (error) { toast(error.message, true); }
-    };
     $('#confirmHolidays').onclick = async () => {
       const year = S.month.slice(0, 4);
       if (!confirm(`${year}년 공휴일 목록을 검토하고 확인했나요?`)) return;

@@ -20,7 +20,7 @@ npx --yes deno test --quiet --allow-read --config supabase/functions/dental-admi
 1. Supabase 서울 리전 프로젝트에 마이그레이션을 적용합니다. 실제 DB 적용 전 로컬 검증과 리뷰가 필요합니다.
 2. Edge Function을 `--no-verify-jwt`로 배포합니다. 앱은 자체 불투명 세션 토큰과 스캐너 토큰을 검증합니다. `SUPABASE_DB_URL`은 Supabase Edge Function 기본 비밀값이며, 추가 DB 비밀번호를 클라이언트에 공개하지 않습니다.
 3. 직원별 7일 근무표를 저장합니다. 날짜별 근무 예외가 없고 요일표가 미설정이면 QR 처리를 거부합니다.
-4. `/api/holiday-years/:year/import`로 한국천문연구원 공휴일 초안을 가져오고 휴무일을 확인한 뒤 `/api/holiday-years/:year/confirm`으로 연도를 확정합니다. 미확정 연도는 QR 및 연차 신청을 거부합니다. 공식 발표 전 자료는 `provisional`로 표시됩니다.
+4. 해당 연도의 근무 일정 화면을 처음 열면 한국천문연구원 공휴일 자료를 자동으로 가져옵니다. 실장 또는 대표원장이 휴무일을 확인한 뒤 화면의 `올해 공휴일 확인`을 눌러 연도를 확정합니다. 미확정 연도는 QR 및 연차 신청을 거부합니다. 공식 발표 전 자료는 `provisional`로 표시됩니다. 치과의 별도 휴무일은 화면에서 직접 등록할 수 있습니다.
 5. 직원별 해당 연도의 지급 연차를 입력·확인합니다.
 
 API 기본 URL은 `https://<project-ref>.supabase.co/functions/v1/dental-admin/api/`입니다. 사이트 브라우저는 서울 함수 실행을 위해 `?forceFunctionRegion=ap-northeast-2`를 붙입니다. CORS는 운영 Sites와 Vercel의 정확한 주소만 허용합니다.
