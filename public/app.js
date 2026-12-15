@@ -426,9 +426,6 @@ const PAGES = {
         <td class="num">${lateReviewButtons(r)}</td></tr>`)].join('');
 
     view.innerHTML = `
-      <section class="dashboard-hero" aria-label="오늘도 함께 만드는 좋은 진료">
-        <h3>오늘도 함께 만드는 <span>좋은 진료</span></h3>
-      </section>
       ${monthToolbar()}
 
       <div class="card">

@@ -397,33 +397,3 @@ th { background: #f7f8fa; color: #68707d; }
   .main-content { padding: 16px 14px 34px; }
   .page-intro { margin: 18px 0; }
 }
-
-/* 대시보드 인사 배너 */
-.dashboard-hero {
-  display: flex;
-  align-items: flex-start;
-  min-height: clamp(220px, 25vw, 320px);
-  margin-bottom: 20px;
-  padding: clamp(25px, 3vw, 42px);
-  border-radius: 18px;
-  overflow: hidden;
-  background: #c9e8fc url('/dashboard-landscape.png') center / cover no-repeat;
-}
-.dashboard-hero h3 {
-  max-width: 70%;
-  color: #153451;
-  font-size: clamp(24px, 2.8vw, 36px);
-  font-weight: 800;
-  line-height: 1.3;
-  letter-spacing: -.045em;
-}
-.dashboard-hero h3 span { white-space: nowrap; }
-@media (max-width: 580px) {
-  .dashboard-hero {
-    min-height: 205px;
-    padding: 24px 20px;
-    background-position: right center;
-    border-radius: 15px;
-  }
-  .dashboard-hero h3 { max-width: 230px; font-size: 23px; }
-}
