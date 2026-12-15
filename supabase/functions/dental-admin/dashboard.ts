@@ -98,24 +98,16 @@ export async function dashboard(user: User, monthInput?: unknown) {
     await sql`select * from dental_hr.attendance where user_id=${user.id}
       and work_date=${scanDate}`;
   const todayDate = today();
-  const todayAttendance = staffOnly ? null : await Promise.all(staff.map(async (member: any) => {
-    const memberUser = { ...user, id:Number(member.id), work_start:member.work_start,
-      work_end:member.work_end, work_days:member.work_days };
-    const schedule = await scheduleFor(memberUser,todayDate);
-    const records = await sql`select actual_in,actual_out,late_minutes from dental_hr.attendance
-      where user_id=${member.id} and work_date=${todayDate}`;
-    const record = records[0];
-    return {
-      user_id:Number(member.id),name:member.name,position:member.position,
-      scheduled_start:schedule.work_start,scheduled_end:schedule.work_end,
-      in_at:record?.actual_in ?? null,out_at:record?.actual_out ?? null,
-      actual_in:record?.actual_in ?? null,actual_out:record?.actual_out ?? null,
-      late_minutes:Number(record?.late_minutes ?? 0),
-      status:member.status==='leave'||!schedule.is_workday?'off':
-        Number(record?.late_minutes ?? 0)>0?'late':
-        record?.actual_out?'out':record?.actual_in?'in':'missing',
-    };
-  }));
+  const todayAttendance = staffOnly ? null : (await sql`select
+      a.user_id,u.name,u.position,a.scheduled_in as scheduled_start,
+      a.actual_in as in_at,a.actual_out as out_at,a.actual_in,a.actual_out,
+      a.lunch_start,a.lunch_end,a.night_duty,a.late_minutes
+      from dental_hr.attendance a join dental_hr.users u on u.id=a.user_id
+      where a.work_date=${todayDate} and a.actual_in is not null
+        and u.role in ('manager','staff') and u.status<>'resigned'
+      order by u.name`).map((row: any) => ({...row,
+        user_id:Number(row.user_id),late_minutes:Number(row.late_minutes),
+        status:row.actual_out?'out':Number(row.late_minutes)>0?'late':'in'}));
   const pendingCompTime = staffOnly
     ? await sql`select r.*,u.name from dental_hr.comp_time_requests r
       join dental_hr.users u on u.id=r.user_id

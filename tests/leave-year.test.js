@@ -15,6 +15,9 @@ test('leave balances are yearly and approval cannot overbook', (t) => {
   seed();
   t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const owner = db.prepare("SELECT * FROM users WHERE username='wonjang'").get();
+  const managerId = A.createStaff(owner,{username:'leave_manager',name:'연차 실장',role:'manager',
+    hire_date:'2026-01-01',annual_total:15,password:'manager-test-12345'}).id;
+  const manager = db.prepare('SELECT * FROM users WHERE id=?').get(managerId);
   const id = A.createStaff(owner, {
     username: 'leave_staff', name: '연차 직원', hire_date: '2026-01-01',
     annual_total: 1, password: 'staff-test-12345',
@@ -32,10 +35,13 @@ test('leave balances are yearly and approval cannot overbook', (t) => {
   assert.throws(() => A.createLeave(staff, { type: 'annual', start_date: '2025-06-12' }), /먼저 확인/);
   A.setLeaveEntitlement(owner, id, '2025', { days: 1 });
   const old = A.createLeave(staff, { type: 'annual', start_date: '2025-06-12' });
+  assert.equal(A.decide('leave', manager, old.id, { status: 'approved' }).stage,'pending_owner');
   A.decide('leave', owner, old.id, { status: 'approved' });
   assert.deepEqual(L.leaveSummary(id, '2026'), { total: 1, used: 0, pending: 0, remain: 1, confirmed: true });
   const first = A.createLeave(staff, { type: 'annual', start_date: '2026-06-12' });
   const second = A.createLeave(staff, { type: 'annual', start_date: '2026-06-19' });
+  A.decide('leave', manager, first.id, { status: 'approved' });
+  A.decide('leave', manager, second.id, { status: 'approved' });
   A.decide('leave', owner, first.id, { status: 'approved' });
   assert.throws(() => A.decide('leave', owner, second.id, { status: 'approved' }), /잔여 연차/);
   assert.equal(db.prepare('SELECT status FROM leave_requests WHERE id=?').get(second.id).status, 'pending');

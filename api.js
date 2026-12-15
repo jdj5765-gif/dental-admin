@@ -128,13 +128,19 @@ function dashboard(user, q) {
   const myToday = ['manager','staff'].includes(user.role)
     ? db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(user.id, L.today()) || null
     : null;
+  const todayAttendance = staffOnly ? null : db.prepare(`SELECT a.*,u.name,u.position
+    FROM attendance a JOIN users u ON u.id=a.user_id
+    WHERE a.work_date=? AND a.actual_in IS NOT NULL AND u.role IN ('manager','staff')
+    ORDER BY u.name`).all(L.today()).map((row) => ({
+      ...row, status:row.late_minutes>0?'late':row.actual_out?'out':'in',
+    }));
 
   return {
     month,
     leaves, overtime: { minutes: overtime.m, count: overtime.c, byUser: otByUser },
     late: { count: late.c, minutes: late.m, list: lateList },
     pending: { leave: pendingLeave, overtime: pendingOt, late: pendingLate },
-    myToday, canApprove: canApprove(user), today: L.today(),
+    myToday, todayAttendance, canApprove: canApprove(user), today: L.today(),
   };
 }
 
@@ -464,7 +470,7 @@ function revokeAllScannerSessions(user) {
   return { ok: true, revoked: Number(result.changes) };
 }
 
-function scanAttendance(token, body) {
+function scanAttendance(token, body, now = new Date()) {
   requireScanner(token);
   const code = String(body.code || '').trim();
   const match = /^DBA2\.([1-9]\d{0,14})\.(\d{10})\.([A-Za-z0-9_-]{43})$/.exec(code);
@@ -476,7 +482,6 @@ function scanAttendance(token, body) {
   if (!target || target.status !== 'active' || !['manager','staff'].includes(target.role))
     bad('사용할 수 없는 직원 QR입니다.');
 
-  const now = new Date();
   const expires = Number(match[2]) * 1000;
   const supplied = Buffer.from(match[3], 'base64url');
   const expected = crypto.createHmac('sha256', target.badge_secret)
@@ -486,10 +491,6 @@ function scanAttendance(token, body) {
       !crypto.timingSafeEqual(supplied, expected))
     bad('출퇴근 QR이 만료되었거나 올바르지 않습니다. 새 QR을 열어 주세요.');
   const { date, time, schedule, afterMidnight } = attendanceContext(target, now);
-  if (!L.weeklyScheduleConfigured(target.id) && schedule.source !== 'override')
-    bad('직원별 요일 근무표를 먼저 등록해야 출퇴근 QR을 사용할 수 있습니다.');
-  if (!schedule.workday) bad('예정 근무일이 아닙니다. 출근하려면 직원별 날짜 근무 일정을 먼저 등록하세요.');
-  requireHolidayReview(date);
   const scannedAt = now.toISOString();
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -512,15 +513,36 @@ function scanAttendance(token, body) {
         attendanceId = Number(db.prepare(`INSERT INTO attendance
           (user_id,work_date,scheduled_in,actual_in,actual_in_at,late_minutes,note)
           VALUES (?,?,?,?,?,?,?)`).run(target.id, date, schedule.workday ? schedule.start : '',
-          time, scannedAt, late, schedule.workday ? '' : '예정 근무일 아님 — 관리자 확인 필요').lastInsertRowid);
+          time, scannedAt, late, schedule.workday ? '' : '휴진일 출근 — 관리자 확인 필요').lastInsertRowid);
       }
       syncLateReview(attendanceId, late);
-    } else {
-      if (exist.actual_out) bad('오늘 출퇴근 기록이 이미 완료되었습니다.');
-      action = 'check-out';
-      db.prepare('UPDATE attendance SET actual_out=?,actual_out_at=? WHERE id=?').run(time, scannedAt, exist.id);
-      syncQrOvertime(target, date, schedule, scannedAt);
-    }
+    } else if (!exist.actual_out) {
+      const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+      const minute = L.toMinutes(time);
+      const halfPm = db.prepare(`SELECT 1 FROM leave_requests WHERE user_id=?
+        AND status='approved' AND type='half_pm' AND start_date<=? AND end_date>=? LIMIT 1`)
+        .get(target.id,date,date);
+      const lunchDay = weekday <= 5 && schedule.workday;
+      const startLunch = lunchDay && !exist.lunch_start && !halfPm &&
+        minute >= 13 * 60 && minute <= 15 * 60 &&
+        L.toMinutes(exist.actual_in) < 13 * 60;
+      const endLunch = lunchDay && exist.lunch_start && !exist.lunch_end &&
+        minute >= L.toMinutes(exist.lunch_start) && minute <= 15 * 60 + 30;
+      if (startLunch) {
+        action = 'lunch-start';
+        db.prepare('UPDATE attendance SET lunch_start=?,lunch_start_at=? WHERE id=?')
+          .run(time,scannedAt,exist.id);
+      } else if (endLunch) {
+        action = 'lunch-end';
+        db.prepare('UPDATE attendance SET lunch_end=?,lunch_end_at=? WHERE id=?')
+          .run(time,scannedAt,exist.id);
+      } else {
+        action = 'check-out';
+        db.prepare('UPDATE attendance SET actual_out=?,actual_out_at=? WHERE id=?')
+          .run(time,scannedAt,exist.id);
+        syncQrOvertime(target,date,schedule,scannedAt);
+      }
+    } else bad('오늘 출퇴근 기록이 이미 완료되었습니다.');
     db.prepare('INSERT INTO attendance_scans (user_id,action,scanned_at) VALUES (?,?,?)')
       .run(target.id, action, scannedAt);
     L.audit(null, `attendance.qr.${action}`, 'attendance', `${target.id}/${date}`,
@@ -642,22 +664,21 @@ function createLeave(user, b) {
     bad('시간차 사용 시간은 0~24시간 사이로 입력하세요.');
 
   const days = L.calcLeaveDays({ type, start_date: start, end_date: end, hours }, target);
-  if (!L.weeklyScheduleConfigured(uid)) bad('직원별 요일 근무표를 먼저 등록해야 연차를 신청할 수 있습니다.');
   if (days <= 0) bad('근무요일이 아닙니다. 기간을 확인하세요.');
   const sum = L.leaveSummary(uid, String(start).slice(0, 4));
   if (!sum.confirmed) bad(`${String(start).slice(0, 4)}년 지급 연차를 관리자가 먼저 확인해야 합니다.`);
   if (days > sum.remain) bad(`잔여 연차(${sum.remain}일)를 초과합니다. 신청 ${days}일`);
 
   const r = db.prepare(`INSERT INTO leave_requests
-    (user_id,type,start_date,end_date,hours,days,reason) VALUES (?,?,?,?,?,?,?)`)
-    .run(uid, type, start, end, hours, days, b.reason || '');
+    (user_id,type,start_date,end_date,hours,days,reason,approval_path) VALUES (?,?,?,?,?,?,?,?)`)
+    .run(uid, type, start, end, hours, days, b.reason || '', target.role === 'manager' ? 'owner_only' : 'two_stage');
   L.audit(user, 'leave.create', 'leave', r.lastInsertRowid, `${target.name} ${start}~${end} ${days}일`);
   return { id: Number(r.lastInsertRowid), days };
 }
 
 function decide(kind, user, id, b) {
   if (kind === 'overtime') return decideOvertime(user, id, b);
-  if (!canApprove(user)) denied();
+  if (!isManagerUp(user)) denied();
   const table = 'leave_requests';
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -665,7 +686,20 @@ function decide(kind, user, id, b) {
     if (!row) throw new HttpError(404, '신청 내역이 없습니다.');
     requireManagedRole(db.prepare('SELECT role FROM users WHERE id=?').get(row.user_id).role);
     if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
-    const status = b.status === 'approved' ? 'approved' : 'rejected';
+    if (!['approved','rejected'].includes(b.status)) bad('승인 또는 반려를 선택하세요.');
+    const status = b.status;
+    if (user.id === row.user_id) denied();
+    if (user.role === 'manager') {
+      if (row.approval_path !== 'two_stage' || row.manager_confirmed_by) denied();
+      if (status === 'approved') {
+        db.prepare(`UPDATE leave_requests SET manager_confirmed_by=?,
+          manager_confirmed_at=datetime('now','localtime') WHERE id=?`).run(user.id,id);
+        L.audit(user,'leave.manager-confirm','leave',id,'');
+        db.exec('COMMIT');
+        return {ok:true,status:'pending',stage:'pending_owner'};
+      }
+    } else if (row.approval_path === 'two_stage' && !row.manager_confirmed_by && status === 'approved')
+      bad('실장 확인 후 대표원장이 최종 승인할 수 있습니다.');
     if (kind === 'leave' && status === 'approved') {
       requireHolidayReview(row.start_date);
       const target = db.prepare('SELECT * FROM users WHERE id=?').get(row.user_id);
@@ -914,14 +948,20 @@ function clinicHours() {
 }
 
 function getWeeklySchedule(user, id) {
-  const target = db.prepare('SELECT id FROM users WHERE id=?').get(id);
+  const target = db.prepare('SELECT * FROM users WHERE id=?').get(id);
   if (!target) throw new HttpError(404, '직원을 찾을 수 없습니다.');
   if (!canViewAll(user) && user.id !== id) denied();
   const saved = db.prepare(`SELECT weekday,is_workday,work_start,work_end
     FROM staff_weekly_schedules WHERE user_id=? ORDER BY weekday`).all(id);
   return { configured: saved.length === 7,
-    rows: Array.from({ length: 7 }, (_, index) => saved.find((r) => r.weekday === index + 1) ||
-      { weekday: index + 1, is_workday: 0, work_start: null, work_end: null }) };
+    rows: Array.from({ length: 7 }, (_, index) => {
+      const weekday = index + 1;
+      const stored = saved.find((r) => r.weekday === weekday);
+      if (stored) return stored;
+      const standard = L.clinicSchedule(weekday);
+      return { weekday, is_workday: standard.workday ? 1 : 0,
+        work_start: standard.start, work_end: standard.end };
+    }) };
 }
 
 function setWeeklySchedule(user, id, body) {
@@ -1109,11 +1149,28 @@ function approvalPathForRole(role) {
 }
 
 function syncQrOvertime(target, date, schedule, actualOutAt) {
-  if (!schedule.workday) return;
+  const attendance = db.prepare(`SELECT * FROM attendance WHERE user_id=? AND work_date=?`)
+    .get(target.id,date);
+  const plannedEnd = attendance?.night_duty && [1,4].includes(
+    new Date(`${date}T00:00:00Z`).getUTCDay() || 7) ? '21:00' : schedule.end;
   const scheduledEndDate = schedule.overnight ? L.shiftDate(date, 1) : date;
-  const scheduledEnd = Date.parse(`${scheduledEndDate}T${schedule.end}:00+09:00`);
-  const minutes = Math.max(0, Math.floor((Date.parse(actualOutAt) - scheduledEnd) / 60000));
-  const existing = db.prepare(`SELECT id,source,minutes FROM overtime_requests
+  const scheduledEnd = schedule.workday && plannedEnd
+    ? Date.parse(`${scheduledEndDate}T${plannedEnd}:00+09:00`) : null;
+  const afterMinutes = scheduledEnd && actualOutAt
+    ? Math.min(1440,Math.max(0,Math.floor((Date.parse(actualOutAt)-scheduledEnd)/60000))) : 0;
+  let lunchMinutes = 0;
+  if (schedule.workday && attendance?.lunch_start && attendance?.lunch_end) {
+    const actualIn = Date.parse(attendance.actual_in_at ||
+      `${date}T${attendance.actual_in}:00+09:00`);
+    const lunchStart = Date.parse(attendance.lunch_start_at ||
+      `${date}T${attendance.lunch_start}:00+09:00`);
+    const lower = Math.max(actualIn,Date.parse(`${date}T13:10:00+09:00`));
+    const upper = Math.min(lunchStart,Date.parse(`${date}T14:30:00+09:00`));
+    lunchMinutes = Number.isFinite(lower) && Number.isFinite(upper)
+      ? Math.max(0,Math.floor((upper-lower)/60000)) : 0;
+  }
+  const minutes = lunchMinutes + afterMinutes;
+  const existing = db.prepare(`SELECT id,source,minutes,lunch_minutes,after_hours_minutes FROM overtime_requests
     WHERE user_id=? AND work_date=? ORDER BY id DESC LIMIT 1`).get(target.id, date);
   if (existing && existing.source === 'manual') return;
   if (minutes <= 0) {
@@ -1121,22 +1178,27 @@ function syncQrOvertime(target, date, schedule, actualOutAt) {
       db.prepare('DELETE FROM overtime_requests WHERE id=?').run(existing.id);
     return;
   }
-  if (existing && existing.minutes === minutes) return;
+  if (existing && existing.minutes === minutes && existing.lunch_minutes === lunchMinutes &&
+      existing.after_hours_minutes === afterMinutes) return;
   const approvalPath = approvalPathForRole(target.role);
   const status = approvalPath === 'none' ? 'recorded' : 'pending';
-  const endTime = localStamp(new Date(actualOutAt)).time;
+  const startTime = lunchMinutes ? '13:10' : plannedEnd;
+  const endTime = afterMinutes ? localStamp(new Date(actualOutAt)).time : attendance.lunch_start;
+  const reason = `QR 점심 근무 ${lunchMinutes}분 · 퇴근 후 ${afterMinutes}분`;
   if (existing) {
     db.prepare(`UPDATE overtime_requests SET start_time=?,end_time=?,minutes=?,
-      reason='QR 퇴근 자동 집계',status=?,approval_path=?,
+      lunch_minutes=?,after_hours_minutes=?,reason=?,status=?,approval_path=?,
       manager_confirmed_by=NULL,manager_confirmed_at=NULL,
       final_confirmed_by=NULL,final_confirmed_at=NULL,
       decided_by=NULL,decided_at=NULL,decide_note='' WHERE id=?`)
-      .run(schedule.end, endTime, minutes, status, approvalPath, existing.id);
+      .run(startTime,endTime,minutes,lunchMinutes,afterMinutes,reason,status,approvalPath,existing.id);
   } else {
     db.prepare(`INSERT INTO overtime_requests
-      (user_id,work_date,start_time,end_time,minutes,reason,status,source,approval_path)
-      VALUES (?,?,?,?,?,'QR 퇴근 자동 집계',?,'qr',?)`)
-      .run(target.id, date, schedule.end, endTime, minutes, status, approvalPath);
+      (user_id,work_date,start_time,end_time,minutes,lunch_minutes,after_hours_minutes,
+        reason,status,source,approval_path)
+      VALUES (?,?,?,?,?,?,?,?,?,'qr',?)`)
+      .run(target.id,date,startTime,endTime,minutes,lunchMinutes,afterMinutes,
+        reason,status,approvalPath);
   }
   L.audit(null, 'overtime.qr', 'user', target.id, `${target.name} ${date} ${minutes}분`);
 }
@@ -1208,6 +1270,48 @@ function listAttendance(user, q) {
     WHERE ${w.join(' AND ')} ORDER BY a.work_date DESC, u.name`).all(...p);
 }
 
+function setNightDuty(user, body) {
+  if (!isManagerUp(user)) denied();
+  const date = validDate(body.work_date);
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+  if (weekday !== 1 && weekday !== 4) bad('야간진료 담당은 월요일과 목요일만 지정할 수 있습니다.');
+  const input = body.user_ids;
+  if (!Array.isArray(input) || input.length > 50) bad('야간진료 담당 직원 목록을 확인하세요.');
+  const ids = input.map(Number);
+  if (ids.some((id) => !Number.isSafeInteger(id) || id < 1) ||
+      new Set(ids).size !== ids.length) bad('야간진료 담당 직원이 중복되었거나 잘못되었습니다.');
+  const selected = new Set(ids);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = db.prepare(`SELECT a.*,u.role,u.status FROM attendance a
+      JOIN users u ON u.id=a.user_id WHERE a.work_date=?`).all(date);
+    for (const id of ids) {
+      const row = rows.find((r) => r.user_id === id);
+      if (!row?.actual_in || row.status !== 'active' || !['manager','staff'].includes(row.role))
+        bad('야간진료 담당은 해당 날짜에 QR 출근한 재직 직원만 선택하세요.');
+    }
+    let updated = 0;
+    for (const row of rows) {
+      if (!['manager','staff'].includes(row.role)) continue;
+      const duty = selected.has(row.user_id) ? 1 : 0;
+      if (row.night_duty === duty) continue;
+      db.prepare('UPDATE attendance SET night_duty=?,updated_by=?,updated_at=? WHERE id=?')
+        .run(duty,user.id,new Date().toISOString(),row.id);
+      if (row.actual_out) {
+        const target = db.prepare('SELECT * FROM users WHERE id=?').get(row.user_id);
+        const outAt = row.actual_out_at ||
+          new Date(`${date}T${row.actual_out}:00+09:00`).toISOString();
+        syncQrOvertime(target,date,L.effectiveSchedule(target,date),outAt);
+      }
+      updated++;
+    }
+    L.audit(user,'attendance.night-duty','attendance',date,
+      `${ids.length}명 지정 · ${updated}명 변경`);
+    db.exec('COMMIT');
+    return {ok:true,updated,selected:ids};
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
 function checkIn(user) {
   if (!isManagerUp(user)) denied();
   requireManagedRole(user.role);
@@ -1259,29 +1363,48 @@ function upsertAttendance(user, b) {
   const actualIn = b.actual_in ? validTime(b.actual_in, '실제 출근시간') : null;
   const actualOut = b.actual_out ? validTime(b.actual_out, '실제 퇴근시간') : null;
   if (actualOut && !actualIn) bad('퇴근 시간보다 출근 시간이 먼저 필요합니다.');
+  const prev = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(uid, date);
+  const lunchStart = b.lunch_start !== undefined
+    ? b.lunch_start ? validTime(b.lunch_start,'점심 시작') : null : prev?.lunch_start || null;
+  const lunchEnd = b.lunch_end !== undefined
+    ? b.lunch_end ? validTime(b.lunch_end,'점심 끝') : null : prev?.lunch_end || null;
+  if ((lunchStart || lunchEnd) && !actualIn) bad('점심 기록에는 출근 시간이 필요합니다.');
+  if (lunchEnd && !lunchStart) bad('점심 끝보다 점심 시작 기록이 먼저 필요합니다.');
+  if (lunchStart && lunchEnd && lunchEnd <= lunchStart)
+    bad('점심 끝은 점심 시작보다 늦어야 합니다.');
+  const lunchStartAt = lunchStart ? new Date(`${date}T${lunchStart}:00+09:00`).toISOString() : null;
+  const lunchEndAt = lunchEnd ? new Date(`${date}T${lunchEnd}:00+09:00`).toISOString() : null;
   const late = schedule.workday && actualIn ? L.calcLate(scheduled, actualIn,
     schedule.overnight && L.toMinutes(actualIn) < L.toMinutes(scheduled)) : 0;
-  const prev = db.prepare('SELECT * FROM attendance WHERE user_id=? AND work_date=?').get(uid, date);
   const reviewChanged = !prev || prev.scheduled_in !== scheduled ||
     prev.actual_in !== actualIn || prev.late_minutes !== late;
   const excused = reviewChanged ? 0 : prev.excused;
 
   db.prepare(`INSERT INTO attendance
-      (user_id,work_date,scheduled_in,actual_in,actual_out,actual_in_at,actual_out_at,late_minutes,late_reason,excused,note,updated_by,updated_at)
-      VALUES (?,?,?,?,?,NULL,NULL,?,?,?,?,?,datetime('now','localtime'))
+      (user_id,work_date,scheduled_in,actual_in,actual_out,actual_in_at,actual_out_at,
+       lunch_start,lunch_end,lunch_start_at,lunch_end_at,
+       late_minutes,late_reason,excused,note,updated_by,updated_at)
+      VALUES (?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,?,datetime('now','localtime'))
     ON CONFLICT(user_id,work_date) DO UPDATE SET
       scheduled_in=excluded.scheduled_in, actual_in=excluded.actual_in, actual_out=excluded.actual_out,
       actual_in_at=CASE WHEN attendance.actual_in=excluded.actual_in THEN attendance.actual_in_at ELSE NULL END,
       actual_out_at=CASE WHEN attendance.actual_out=excluded.actual_out THEN attendance.actual_out_at ELSE NULL END,
+      lunch_start=excluded.lunch_start,lunch_end=excluded.lunch_end,
+      lunch_start_at=CASE WHEN attendance.lunch_start=excluded.lunch_start
+        THEN attendance.lunch_start_at ELSE excluded.lunch_start_at END,
+      lunch_end_at=CASE WHEN attendance.lunch_end=excluded.lunch_end
+        THEN attendance.lunch_end_at ELSE excluded.lunch_end_at END,
       late_minutes=excluded.late_minutes, late_reason=excluded.late_reason, excused=excluded.excused,
       note=excluded.note, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
-    .run(uid, date, scheduled, actualIn, actualOut, late,
+    .run(uid,date,scheduled,actualIn,actualOut,lunchStart,lunchEnd,lunchStartAt,lunchEndAt,late,
       b.late_reason || '', excused, b.note || '', user.id);
   if (reviewChanged) {
     const attendanceId = db.prepare('SELECT id FROM attendance WHERE user_id=? AND work_date=?')
       .get(uid, date).id;
     syncLateReview(attendanceId, late);
   }
+  const outAt = actualOut ? new Date(`${date}T${actualOut}:00+09:00`).toISOString() : null;
+  syncQrOvertime(target,date,schedule,outAt);
 
   const before = prev ? `이전 ${prev.actual_in || '-'}~${prev.actual_out || '-'} 지각 ${prev.late_minutes}분` : '신규';
   L.audit(user, 'attendance.edit', 'attendance', `${target.name}/${date}`,
@@ -1309,30 +1432,35 @@ function createAttendanceCorrection(user, body) {
   if (date > L.today()) bad('미래 날짜의 출퇴근 수정은 신청할 수 없습니다.');
   const actualIn = validTime(body.actual_in, '출근시간');
   const actualOut = body.actual_out ? validTime(body.actual_out, '퇴근시간') : null;
+  let lunchStart = body.lunch_start ? validTime(body.lunch_start,'점심 시작') : null;
+  let lunchEnd = body.lunch_end ? validTime(body.lunch_end,'점심 종료') : null;
+  if (Boolean(lunchStart) !== Boolean(lunchEnd)) bad('점심 시작과 종료를 함께 입력하세요.');
   const reason = String(body.reason || '').trim();
   if (!reason || reason.length > 500 || /[\x00-\x1f\x7f]/.test(reason))
     bad('신청 사유는 1~500자로 입력하세요.');
-  const configured = db.prepare('SELECT COUNT(*) AS n FROM staff_weekly_schedules WHERE user_id=?')
-    .get(user.id).n;
-  if (configured !== 7) bad('직원별 요일 근무표를 먼저 등록하세요.');
   const schedule = L.effectiveSchedule(user, date);
-  if (!schedule.workday) bad('비근무일은 근무표를 먼저 확인해 주세요.');
   if (actualOut === actualIn) bad('출퇴근 시각을 확인하세요.');
   db.exec('BEGIN IMMEDIATE');
   try {
-    const base = db.prepare(`SELECT id,actual_in,actual_out FROM attendance
+    const base = db.prepare(`SELECT id,actual_in,actual_out,lunch_start,lunch_end FROM attendance
       WHERE user_id=? AND work_date=?`).get(user.id, date);
-    if (base?.actual_in === actualIn && (base?.actual_out || null) === actualOut)
+    if (!lunchStart && !lunchEnd && base?.lunch_start && base?.lunch_end) {
+      lunchStart = base.lunch_start;
+      lunchEnd = base.lunch_end;
+    }
+    if (base?.actual_in === actualIn && (base?.actual_out || null) === actualOut &&
+        (base?.lunch_start || null) === lunchStart && (base?.lunch_end || null) === lunchEnd)
       bad('현재 기록과 같은 시간입니다.');
     const pending = db.prepare(`SELECT id FROM attendance_correction_requests
       WHERE user_id=? AND work_date=? AND status='pending'`).get(user.id, date);
     if (pending) bad('이 날짜의 출퇴근 수정 신청이 이미 대기 중입니다.');
     const path = user.role === 'manager' ? 'owner_only' : 'two_stage';
     const result = db.prepare(`INSERT INTO attendance_correction_requests
-      (user_id,work_date,requested_in,requested_out,base_attendance_id,
-        base_in,base_out,reason,approval_path)
-      VALUES (?,?,?,?,?,?,?,?,?)`).run(user.id,date,actualIn,actualOut,
-      base?.id || null,base?.actual_in || null,base?.actual_out || null,reason,path);
+      (user_id,work_date,requested_in,requested_out,requested_lunch_start,requested_lunch_end,
+        base_attendance_id,base_in,base_out,base_lunch_start,base_lunch_end,reason,approval_path)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(user.id,date,actualIn,actualOut,lunchStart,lunchEnd,
+      base?.id || null,base?.actual_in || null,base?.actual_out || null,
+      base?.lunch_start || null,base?.lunch_end || null,reason,path);
     const id = Number(result.lastInsertRowid);
     L.audit(user,'attendance.correction-request','attendance-correction',id,
       `${date} ${actualIn}~${actualOut || '-'} 신청`);
@@ -1381,12 +1509,15 @@ function decideAttendanceCorrection(user, id, body) {
       .get(row.user_id,row.work_date);
     if ((current?.id || null) !== (row.base_attendance_id || null) ||
         (current?.actual_in || null) !== (row.base_in || null) ||
-        (current?.actual_out || null) !== (row.base_out || null))
+        (current?.actual_out || null) !== (row.base_out || null) ||
+        (current?.lunch_start || null) !== (row.base_lunch_start || null) ||
+        (current?.lunch_end || null) !== (row.base_lunch_end || null))
       bad('신청 후 출퇴근 기록이 변경되었습니다. 새로 신청해 주세요.');
     const result = upsertAttendance(user,{
       user_id:row.user_id,work_date:row.work_date,
       scheduled_in:current?.scheduled_in || undefined,
       actual_in:row.requested_in,actual_out:row.requested_out,
+      lunch_start:row.requested_lunch_start,lunch_end:row.requested_lunch_end,
       late_reason:current?.late_reason || '',note:current?.note || '',
     });
     db.prepare(`UPDATE attendance_correction_requests SET status='approved',
@@ -1533,6 +1664,7 @@ module.exports = {
   getHolidayYear, importHolidayYear, confirmHolidayYear, parseKasiHolidays,
   clinicHours, getWeeklySchedule, setWeeklySchedule, copyWeeklySchedule,
   attendanceContext, listLateReviews, decideLateReview, listAttendance, checkIn, checkOut, upsertAttendance,
+  setNightDuty,
   listAttendanceCorrections, createAttendanceCorrection, decideAttendanceCorrection,
   cancelAttendanceCorrection,
   listStats, saveStat, importStats, monthlyStats,

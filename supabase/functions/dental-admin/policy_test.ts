@@ -1,6 +1,26 @@
 import { beforePasswordChangeAllowed, canViewAll, requireManagedRole, type User } from './utils.ts';
 import { lateCalculationChanged, manualAttendanceTimes, overtimePlan,
   previousShiftEligible } from './reconcile.ts';
+import { clinicDefaultSchedule, scanDaySchedule } from './schedule_policy.ts';
+import { lunchOvertimeMinutes, nightDutySchedule, scanAction } from './attendance_policy.ts';
+
+Deno.test('weekday QR scans distinguish lunch work from evening checkout',()=>{
+  const date='2026-12-14';
+  const at=(clock:string)=>new Date(`${date}T${clock}:00+09:00`);
+  const present={actual_in:'09:30'};
+  if (scanAction(null,at('09:30'),date)!=='check-in' ||
+      scanAction(present,at('14:40'),date)!=='lunch-start' ||
+      scanAction(present,at('19:00'),date)!=='check-out' ||
+      scanAction(present,at('13:20'),date,true)!=='check-out')
+    throw new Error('QR lunch/checkout classification failed');
+  const started={...present,lunch_start_at:at('13:20')};
+  if (scanAction(started,at('14:30'),date)!=='lunch-end' ||
+      scanAction({...started,lunch_end_at:at('14:30')},at('19:00'),date)!=='check-out')
+    throw new Error('QR return/checkout classification failed');
+  if (lunchOvertimeMinutes(date,at('09:30'),at('13:20'),at('14:30'))!==10 ||
+      lunchOvertimeMinutes(date,at('09:30'),at('14:40'),at('15:00'))!==80)
+    throw new Error('lunch work should accrue after 13:10, capped at 14:30');
+});
 
 Deno.test('forced password change permits self identity and password only',()=>{
   const cases:[string,string,number,number,string[],boolean][]=[
@@ -64,4 +84,25 @@ Deno.test('manual attendance dates handle early normal and overnight shifts',()=
   const afterMidnight=manualAttendanceTimes('2026-12-03','22:00','02:00',true,'00:30','03:00');
   if (afterMidnight.actualInAt?.toISOString()!=='2026-12-03T15:30:00.000Z')
     throw new Error('after-midnight arrival wrong work date');
+});
+Deno.test('clinic hours give a default shift before opening without false night overtime',()=>{
+  const monday='2026-12-14';
+  const clinic=clinicDefaultSchedule(monday,{is_open:true,open_time:'10:00',close_time:'21:00'});
+  if (clinic.work_start!=='09:30'||clinic.work_end!=='19:00'||clinic.source!=='clinic')
+    throw new Error('Monday regular shift created false night overtime');
+  const tuesday=clinicDefaultSchedule('2026-12-15',
+    {is_open:true,open_time:'10:00',close_time:'19:00'});
+  const saturday=clinicDefaultSchedule('2026-12-19',
+    {is_open:true,open_time:'09:30',close_time:'14:00'});
+  if (tuesday.work_start!=='09:30'||tuesday.work_end!=='19:00'||
+      saturday.work_start!=='09:00'||saturday.work_end!=='14:00')
+    throw new Error('clinic opening and closing times were not applied');
+});
+Deno.test('a QR scan on a closed day records attendance without lateness or automatic overtime',()=>{
+  const closed=clinicDefaultSchedule('2026-12-20',
+    {is_open:false,open_time:null,close_time:null});
+  const actual=scanDaySchedule(closed,'09:11');
+  if (!actual.is_workday||actual.work_start!=='09:11'||actual.work_end!==null||
+      actual.source!=='scan')
+    throw new Error('closed-day QR scan produced a planned shift or overtime');
 });

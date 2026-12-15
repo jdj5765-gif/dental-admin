@@ -107,7 +107,8 @@ async function submitCode(raw) {
     recentCodes.set(code, Date.now() + 120000);
     cameraBlockedCode = code;
     cameraRearmButton.hidden = false;
-    const action = result.action === 'check-in' ? '출근' : '퇴근';
+    const action = ({ 'check-in': '출근', 'lunch-start': '점심 시작',
+      'lunch-end': '점심 종료', 'check-out': '퇴근' })[result.action] || '기록';
     setResult(`${result.name}님 ${action} 완료`, `${result.date} ${result.time}`, 'success');
     if (navigator.vibrate) navigator.vibrate(120);
   } catch (error) {
@@ -146,7 +147,7 @@ document.getElementById('setupForm').addEventListener('submit', async (event) =>
     form.reset();
     showMode();
     setupNotice.textContent = '';
-    setResult('스캔 준비 완료', '카메라를 켜고 직원 QR을 읽어 주세요.');
+    setResult('스캔 준비 완료', '출근 → 점심 시작 → 점심 종료 → 퇴근 순서로 QR을 읽어 주세요.');
   } catch (error) {
     form.querySelector('input[name="password"]').value = '';
     setupNotice.textContent = error.message;
@@ -178,7 +179,7 @@ cameraFacing.addEventListener('change', async () => {
 cameraRearmButton.addEventListener('click', () => {
   cameraBlockedCode = '';
   cameraRearmButton.hidden = true;
-  setResult('같은 QR 재스캔 허용', '출퇴근 간격이 2분 미만이면 서버에서 중복 기록을 거부합니다.');
+  setResult('같은 QR 재스캔 허용', '연속 기록 간격이 2분 미만이면 서버에서 중복 기록을 거부합니다.');
 });
 
 document.getElementById('disconnectButton').addEventListener('click', async () => {

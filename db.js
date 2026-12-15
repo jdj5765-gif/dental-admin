@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS leave_requests (
   decided_by INTEGER REFERENCES users(id),
   decided_at TEXT,
   decide_note TEXT NOT NULL DEFAULT '',
+  approval_path TEXT NOT NULL DEFAULT 'two_stage',
+  manager_confirmed_by INTEGER REFERENCES users(id),
+  manager_confirmed_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -101,6 +104,11 @@ CREATE TABLE IF NOT EXISTS attendance (
   actual_out   TEXT,
   actual_in_at TEXT,
   actual_out_at TEXT,
+  lunch_start TEXT,
+  lunch_end TEXT,
+  lunch_start_at TEXT,
+  lunch_end_at TEXT,
+  night_duty INTEGER NOT NULL DEFAULT 0 CHECK (night_duty IN (0,1)),
   late_minutes INTEGER NOT NULL DEFAULT 0,
   late_reason  TEXT NOT NULL DEFAULT '',
   excused      INTEGER NOT NULL DEFAULT 0,
@@ -116,9 +124,13 @@ CREATE TABLE IF NOT EXISTS attendance_correction_requests (
   work_date TEXT NOT NULL,
   requested_in TEXT NOT NULL,
   requested_out TEXT,
+  requested_lunch_start TEXT,
+  requested_lunch_end TEXT,
   base_attendance_id INTEGER REFERENCES attendance(id) ON DELETE SET NULL,
   base_in TEXT,
   base_out TEXT,
+  base_lunch_start TEXT,
+  base_lunch_end TEXT,
   reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
   approval_path TEXT NOT NULL CHECK (approval_path IN ('two_stage','owner_only')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','canceled')),
@@ -216,7 +228,7 @@ CREATE TABLE IF NOT EXISTS scanner_sessions (
 CREATE TABLE IF NOT EXISTS attendance_scans (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  action     TEXT NOT NULL CHECK (action IN ('check-in','check-out')),
+  action     TEXT NOT NULL CHECK (action IN ('check-in','lunch-start','lunch-end','check-out')),
   scanned_at TEXT NOT NULL
 );
 
@@ -267,8 +279,46 @@ CREATE INDEX IF NOT EXISTS idx_stats_date ON patient_stats(stat_date);
 
 // 기존 근태 기록은 시간 문자열을 보존하고, 새 QR 기록부터 절대 시각도 남긴다.
 const attendanceColumns = new Set(db.prepare('PRAGMA table_info(attendance)').all().map((c) => c.name));
+const leaveColumns = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
+const correctionColumns = new Set(db.prepare('PRAGMA table_info(attendance_correction_requests)').all().map((c) => c.name));
+for (const column of ['requested_lunch_start','requested_lunch_end','base_lunch_start','base_lunch_end']) {
+  if (!correctionColumns.has(column))
+    db.exec(`ALTER TABLE attendance_correction_requests ADD COLUMN ${column} TEXT;`);
+}
+if (!leaveColumns.has('approval_path')) {
+  db.exec("ALTER TABLE leave_requests ADD COLUMN approval_path TEXT NOT NULL DEFAULT 'two_stage';");
+  db.exec(`UPDATE leave_requests SET approval_path='owner_only'
+    WHERE user_id IN (SELECT id FROM users WHERE role='manager') AND status='pending';`);
+}
+if (!leaveColumns.has('manager_confirmed_by'))
+  db.exec('ALTER TABLE leave_requests ADD COLUMN manager_confirmed_by INTEGER REFERENCES users(id);');
+if (!leaveColumns.has('manager_confirmed_at'))
+  db.exec('ALTER TABLE leave_requests ADD COLUMN manager_confirmed_at TEXT;');
 if (!attendanceColumns.has('actual_in_at')) db.exec('ALTER TABLE attendance ADD COLUMN actual_in_at TEXT;');
 if (!attendanceColumns.has('actual_out_at')) db.exec('ALTER TABLE attendance ADD COLUMN actual_out_at TEXT;');
+for (const column of ['lunch_start','lunch_end','lunch_start_at','lunch_end_at']) {
+  if (!attendanceColumns.has(column)) db.exec(`ALTER TABLE attendance ADD COLUMN ${column} TEXT;`);
+}
+if (!attendanceColumns.has('night_duty'))
+  db.exec('ALTER TABLE attendance ADD COLUMN night_duty INTEGER NOT NULL DEFAULT 0 CHECK (night_duty IN (0,1));');
+const scanSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='attendance_scans'").get().sql;
+if (!scanSchema.includes("'lunch-start'")) {
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`CREATE TABLE attendance_scans_migration (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      action TEXT NOT NULL CHECK (action IN ('check-in','lunch-start','lunch-end','check-out')),
+      scanned_at TEXT NOT NULL
+    );
+    INSERT INTO attendance_scans_migration (id,user_id,action,scanned_at)
+      SELECT id,user_id,action,scanned_at FROM attendance_scans;
+    DROP TABLE attendance_scans;
+    ALTER TABLE attendance_scans_migration RENAME TO attendance_scans;
+    CREATE INDEX idx_att_scan_user ON attendance_scans(user_id,scanned_at);`);
+    db.exec('COMMIT;');
+  } catch (error) { db.exec('ROLLBACK;'); throw error; }
+}
 const badgeColumns = new Set(db.prepare('PRAGMA table_info(attendance_badges)').all().map((c) => c.name));
 if (!badgeColumns.has('qr_secret')) db.exec('ALTER TABLE attendance_badges ADD COLUMN qr_secret TEXT;');
 const missingBadgeSecrets = db.prepare('SELECT user_id FROM attendance_badges WHERE qr_secret IS NULL').all();
@@ -329,6 +379,11 @@ if (!overtimeSchema.includes("'recorded'")) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_ot_user ON overtime_requests(user_id,status);');
   if (db.prepare('PRAGMA foreign_key_check').all().length)
     throw new Error('초과근무 상태 마이그레이션 후 외래 키 검사에 실패했습니다.');
+}
+const overtimeBreakdownColumns = new Set(db.prepare('PRAGMA table_info(overtime_requests)').all().map((c) => c.name));
+for (const column of ['lunch_minutes','after_hours_minutes']) {
+  if (!overtimeBreakdownColumns.has(column))
+    db.exec(`ALTER TABLE overtime_requests ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0 CHECK (${column} >= 0);`);
 }
 db.exec(`INSERT OR IGNORE INTO late_reviews (attendance_id,status,approval_path)
   SELECT a.id,CASE WHEN u.role='owner' THEN 'recorded' ELSE 'pending' END,

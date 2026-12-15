@@ -65,7 +65,18 @@ test('attendance corrections require staged approval and preserve a changed orig
     { status: 'approved' }), /권한/);
   assert.equal(A.decideAttendanceCorrection(owner, ownManager.id,
     { status: 'approved' }).status, 'approved');
+  A.upsertAttendance(owner, { user_id: staff.id, work_date: date,
+    actual_in: '10:06', actual_out: '19:00', lunch_start: '13:20', lunch_end: '14:30' });
+  const lunchPreserved = A.createAttendanceCorrection(staff, {
+    ...request, actual_in: '10:08', lunch_start: '', lunch_end: '',
+  });
+  A.decideAttendanceCorrection(manager, lunchPreserved.id, { status: 'approved' });
+  A.decideAttendanceCorrection(owner, lunchPreserved.id, { status: 'approved' });
+  const preserved = db.prepare('SELECT lunch_start,lunch_end FROM attendance WHERE user_id=? AND work_date=?')
+    .get(staff.id, date);
+  assert.equal(preserved.lunch_start, '13:20');
+  assert.equal(preserved.lunch_end, '14:30');
   assert.equal(A.listAttendanceCorrections(staff, { month: '2026-12' })
     .every((r) => r.user_id === staff.id), true);
-  assert.equal(A.listAttendanceCorrections(manager, { month: '2026-12' }).length, 3);
+  assert.equal(A.listAttendanceCorrections(manager, { month: '2026-12' }).length, 4);
 });

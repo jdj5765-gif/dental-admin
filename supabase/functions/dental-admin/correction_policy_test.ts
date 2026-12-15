@@ -1,4 +1,4 @@
-import { correctionDecision } from './correction_policy.ts';
+import { correctionDecision, resolveCorrectionLunch } from './correction_policy.ts';
 import { HttpError, type Role } from './utils.ts';
 
 function expectStage(role: Role, actorId: number, userId: number, path: string,
@@ -36,4 +36,23 @@ Deno.test('manager own correction needs owner and finalized requests cannot repe
   expectDenied('owner',1,2,'owner_only',null,'rejected','approved');
   expectDenied('owner',1,2,'owner_only',null,'canceled','approved');
   expectDenied('owner',1,2,'owner_only',null,'pending','invalid');
+});
+
+Deno.test('blank correction lunch inputs preserve existing QR scans unless explicitly cleared',()=>{
+  const base={lunch_start:'13:20',lunch_end:'14:30'};
+  for (const input of [{}, {lunch_start:'',lunch_end:''}]) {
+    const result=resolveCorrectionLunch(input,base);
+    if (result.lunch_start!=='13:20' || result.lunch_end!=='14:30')
+      throw new Error('existing lunch scans were cleared');
+  }
+  const changed=resolveCorrectionLunch({lunch_start:'13:25',lunch_end:'14:30'},base);
+  if (changed.lunch_start!=='13:25') throw new Error('replacement lunch not accepted');
+  const cleared=resolveCorrectionLunch({clear_lunch:true},base);
+  if (cleared.lunch_start!==null || cleared.lunch_end!==null)
+    throw new Error('explicit clear failed');
+  for (const input of [{lunch_start:'13:20'}, {lunch_end:'14:30'}]) {
+    let rejected=false;
+    try { resolveCorrectionLunch(input,base); } catch { rejected=true; }
+    if (!rejected) throw new Error('partial lunch pair accepted');
+  }
 });

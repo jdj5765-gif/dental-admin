@@ -1,6 +1,6 @@
 import { audit, rowDate, sql } from './db.ts';
 import { upsertAttendanceInTransaction } from './attendance.ts';
-import { correctionDecision } from './correction_policy.ts';
+import { correctionDecision, resolveCorrectionLunch } from './correction_policy.ts';
 import { manualAttendanceTimes } from './reconcile.ts';
 import { requireStaffSchedule, scheduleFor } from './schedule.ts';
 import { bad, canViewAll, denied, HttpError, managerUp, monthBounds, monthNow,
@@ -50,17 +50,24 @@ export async function createAttendanceCorrection(actor: User, input: any) {
     if (times.actualInAt && times.actualOutAt &&
         times.actualOutAt.getTime()-times.actualInAt.getTime()>24*60*60*1000)
       bad('출퇴근 시간은 24시간 이내여야 합니다.');
-    const base = (await tx`select id,actual_in,actual_out from dental_hr.attendance
-      where user_id=${actor.id} and work_date=${date} for update`)[0];
-    if (base?.actual_in===requestedIn && (base?.actual_out || null)===requestedOut)
+    const base = (await tx`select id,actual_in,actual_out,lunch_start,lunch_end
+      from dental_hr.attendance where user_id=${actor.id} and work_date=${date} for update`)[0];
+    const lunch=resolveCorrectionLunch(input,base ?? null);
+    const requestedLunchStart=lunch.lunch_start;
+    const requestedLunchEnd=lunch.lunch_end;
+    if (base?.actual_in===requestedIn && (base?.actual_out || null)===requestedOut &&
+        (base?.lunch_start || null)===requestedLunchStart &&
+        (base?.lunch_end || null)===requestedLunchEnd)
       bad('현재 기록과 같은 시간입니다.');
     const path = actor.role === 'manager' ? 'owner_only' : 'two_stage';
     const rows = await tx`insert into dental_hr.attendance_correction_requests
-      (user_id,work_date,requested_in,requested_out,base_attendance_id,
-        base_in,base_out,reason,approval_path)
+      (user_id,work_date,requested_in,requested_out,requested_lunch_start,
+        requested_lunch_end,base_attendance_id,base_in,base_out,
+        base_lunch_start,base_lunch_end,reason,approval_path)
       values (${actor.id},${date},${requestedIn},${requestedOut},
-        ${base?.id ?? null},${base?.actual_in ?? null},${base?.actual_out ?? null},
-        ${reason},${path})
+        ${requestedLunchStart},${requestedLunchEnd},${base?.id ?? null},
+        ${base?.actual_in ?? null},${base?.actual_out ?? null},
+        ${base?.lunch_start ?? null},${base?.lunch_end ?? null},${reason},${path})
       on conflict (user_id,work_date) where status='pending' do nothing returning id`;
     if (!rows[0]) bad('이 날짜의 출퇴근 수정 신청이 이미 대기 중입니다.');
     const id = Number(rows[0].id);
@@ -123,12 +130,15 @@ export async function decideAttendanceCorrection(actor: User, idInput: unknown,
     if ((current?.id == null ? null : Number(current.id)) !==
         (row.base_attendance_id == null ? null : Number(row.base_attendance_id)) ||
         (current?.actual_in || null)!==(row.base_in || null) ||
-        (current?.actual_out || null)!==(row.base_out || null))
+        (current?.actual_out || null)!==(row.base_out || null) ||
+        (current?.lunch_start || null)!==(row.base_lunch_start || null) ||
+        (current?.lunch_end || null)!==(row.base_lunch_end || null))
       bad('신청 후 출퇴근 기록이 변경되었습니다. 기존 신청을 취소하고 다시 신청해 주세요.');
     const result = await upsertAttendanceInTransaction(actor,{
       user_id:Number(row.user_id),work_date:date,
       scheduled_in:current?.scheduled_in || undefined,
       actual_in:row.requested_in,actual_out:row.requested_out,
+      lunch_start:row.requested_lunch_start,lunch_end:row.requested_lunch_end,
       late_reason:current?.late_reason || '',note:current?.note || '',
     },tx);
     await tx`update dental_hr.attendance_correction_requests set

@@ -1,8 +1,8 @@
 import { sql, audit, getUser, leaveSummary, rowDate, setting } from './db.ts';
-import { canApprove } from './dashboard.ts';
 import { leaveDays, scheduledEndAt, type WorkSchedule } from './schedule.ts';
 import { requireHolidayYear } from './holidays.ts';
 import { overtimePlan } from './reconcile.ts';
+import { lunchOvertimeMinutes } from './attendance_policy.ts';
 import {
   approvalPath, asDate, bad, canViewAll, denied, durationMinutes, HttpError,
   kstStamp, managerUp, numberId, owner, requireManagedRole, text, validDate, validMonth, type User,
@@ -65,8 +65,8 @@ export async function createLeave(actor: User, input: any) {
     if (!summary.confirmed) bad(`${start.slice(0,4)}년 지급 연차를 관리자가 먼저 확인해야 합니다.`);
     if (days>summary.remain) bad(`잔여 연차(${summary.remain}일)를 초과합니다. 신청 ${days}일`);
     const rows=await tx`insert into dental_hr.leave_requests
-      (user_id,type,start_date,end_date,hours,days,reason)
-      values (${userId},${type},${start},${end},${hours},${days},${reason})
+      (user_id,type,start_date,end_date,hours,days,reason,approval_path)
+      values (${userId},${type},${start},${end},${hours},${days},${reason},${approvalPath(target!)})
       returning id`;
     const id=Number(rows[0].id);
     await audit(tx,actor,'leave.create','leave',id,
@@ -140,12 +140,27 @@ export async function createOvertime(actor: User, input: any) {
 export async function syncQrOvertime(tx: any, user: User, workDate: string,
   schedule: WorkSchedule, checkoutAt: Date | null) {
   const scheduledEnd=scheduledEndAt(schedule);
-  const minutes=scheduledEnd && checkoutAt ? Math.min(1440,Math.max(0,
+  const attendance=(await tx`select actual_in_at,lunch_start_at,lunch_end_at
+    from dental_hr.attendance where user_id=${user.id} and work_date=${workDate}`)[0];
+  const lunchMinutes=lunchOvertimeMinutes(workDate,attendance?.actual_in_at ?? null,
+    attendance?.lunch_start_at ?? null,attendance?.lunch_end_at ?? null);
+  const afterHoursMinutes=scheduledEnd && checkoutAt ? Math.min(1440-lunchMinutes,Math.max(0,
     Math.floor((checkoutAt.getTime()-scheduledEnd.getTime())/60000))) : 0;
-  const path=approvalPath(user), endTime=checkoutAt ? kstStamp(checkoutAt).time : '';
+  const minutes=lunchMinutes+afterHoursMinutes;
+  const path=approvalPath(user);
+  const startTime=lunchMinutes>0 ? '13:10' : schedule.work_end;
+  const endTime=afterHoursMinutes>0 && checkoutAt ? kstStamp(checkoutAt).time :
+    lunchMinutes>0 ? kstStamp(new Date(attendance.lunch_start_at)).time :
+    checkoutAt ? kstStamp(checkoutAt).time : '';
+  const reason=`QR ${lunchMinutes ? `점심 근무 ${lunchMinutes}분` : ''}${lunchMinutes && afterHoursMinutes ? ' · ' : ''}${afterHoursMinutes ? `퇴근 후 ${afterHoursMinutes}분` : ''}`;
   const existing=(await tx`select * from dental_hr.overtime_requests
     where user_id=${user.id} and work_date=${workDate} for update`)[0];
-  const plan=overtimePlan(existing,schedule.work_end,endTime,minutes);
+  let plan=overtimePlan(existing,startTime,endTime,minutes);
+  if (plan.action==='unchanged' && existing?.source==='qr' && minutes>0 &&
+      (Number(existing.lunch_minutes)!==lunchMinutes ||
+       Number(existing.after_hours_minutes)!==afterHoursMinutes))
+    plan={action:'update',reviewReset:Boolean(existing.manager_confirmed_at ||
+      ['approved','rejected'].includes(String(existing.status)))};
   if (plan.action==='none'||plan.action==='keep_manual'||plan.action==='unchanged')
     return {changed:false,reviewReset:false};
   if (plan.action==='delete') {
@@ -158,14 +173,17 @@ export async function syncQrOvertime(tx: any, user: User, workDate: string,
       `${user.name} ${workDate} 이전 상태 ${existing.status}, 예정 종료 이전 퇴근`);
   } else if (plan.action==='insert') {
     const rows=await tx`insert into dental_hr.overtime_requests
-      (user_id,work_date,start_time,end_time,minutes,reason,source,approval_path,status)
-      values (${user.id},${workDate},${schedule.work_end},${endTime},${minutes},
-        'QR 퇴근 자동 기록','qr',${path},${path==='none'?'recorded':'pending'}) returning id`;
+      (user_id,work_date,start_time,end_time,minutes,lunch_minutes,
+        after_hours_minutes,reason,source,approval_path,status)
+      values (${user.id},${workDate},${startTime},${endTime},${minutes},
+        ${lunchMinutes},${afterHoursMinutes},${reason},'qr',${path},
+        ${path==='none'?'recorded':'pending'}) returning id`;
     await audit(tx,null,'overtime.qr','overtime',Number(rows[0].id),
       `${user.name} ${workDate} ${minutes}분`);
   } else {
     await tx`update dental_hr.overtime_requests set
-      start_time=${schedule.work_end},end_time=${endTime},minutes=${minutes},
+      start_time=${startTime},end_time=${endTime},minutes=${minutes},
+      lunch_minutes=${lunchMinutes},after_hours_minutes=${afterHoursMinutes},reason=${reason},
       approval_path=${path},status=${path==='none'?'recorded':'pending'},
       qualified_minutes=0,manager_confirmed_by=null,manager_confirmed_at=null,
       decided_by=null,decided_at=null,decide_note='' where id=${existing.id}`;
@@ -176,7 +194,6 @@ export async function syncQrOvertime(tx: any, user: User, workDate: string,
   return {changed:true,reviewReset:plan.reviewReset};
 }
 export async function decide(actor: User, kind: 'leave'|'overtime', idInput: unknown, input: any) {
-  if (kind==='leave' && !await canApprove(actor)) denied();
   const id = numberId(idInput);
   const status = String(input?.status);
   if (!['approved','rejected'].includes(status)) bad('승인 또는 반려를 선택하세요.');
@@ -194,6 +211,15 @@ export async function decide(actor: User, kind: 'leave'|'overtime', idInput: unk
       requireManagedRole(target.role);
       if (row.status !== 'pending') bad('이미 처리된 신청입니다.');
       if (actor.id===Number(row.user_id) && !owner(actor)) denied();
+      if (row.approval_path==='two_stage' && !row.manager_confirmed_at) {
+        if (actor.role!=='manager' || actor.id===Number(row.user_id)) denied();
+        if (status!=='approved') bad('실장은 1차 확인만 할 수 있습니다.');
+        await tx`update dental_hr.leave_requests set manager_confirmed_by=${actor.id},
+          manager_confirmed_at=now(),decide_note=${note} where id=${id}`;
+        await audit(tx,actor,'leave.manager-confirm','leave',id,note);
+        return {ok:true,status:'pending',stage:'pending_owner'};
+      }
+      if (!owner(actor)) denied();
       if (status === 'approved') {
         await requireNoCompTimeOverlap(tx,Number(row.user_id),
           asDate(row.start_date),asDate(row.end_date));

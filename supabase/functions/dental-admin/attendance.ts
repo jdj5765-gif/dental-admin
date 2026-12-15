@@ -2,15 +2,16 @@ import QRCode from 'npm:qrcode@1.5.4';
 import { sql, audit, getUser, rowDate, setting } from './db.ts';
 import { hashToken, newToken } from './auth.ts';
 import { badgeCodeUserId, issueBadgeCode, verifyBadgeCode } from './badge_code.ts';
-import { lateMinutes, requireStaffSchedule, scanWorkDate, scheduleFor, scheduledStartAt } from './schedule.ts';
+import { lateMinutes, requireStaffSchedule, scanDaySchedule, scanWorkDate, scheduleFor, scheduledStartAt } from './schedule.ts';
 import { syncQrOvertime } from './leave.ts';
 import { syncLateReview } from './late.ts';
 import { syncCompTimeUse } from './comp_time.ts';
+import { nightDutySchedule, scanAction, type ScanAction } from './attendance_policy.ts';
 import { requireHolidayYear } from './holidays.ts';
 import { lateCalculationChanged, manualAttendanceTimes } from './reconcile.ts';
 import {
   bad, denied, HttpError, kstStamp, managerUp, numberId, text, userPublic,
-  validDate, validMonth, validTime, requireManagedRole, type User,
+  validDate, validMonth, validTime, requireManagedRole, today, weekday, type User,
 } from './utils.ts';
 
 function badgeAccess(actor: User, target: User) {
@@ -97,20 +98,29 @@ export async function scanAttendance(scannerToken: string, input: any) {
       where user_id=${target.id} order by id desc limit 1`;
     if (recent[0] && now.getTime()-new Date(recent[0].scanned_at).getTime()<120000)
       bad('방금 스캔했습니다. 2분 뒤 다시 시도하세요.');
-    const { date, schedule } = await scanWorkDate(target,now,tx);
-    await requireStaffSchedule(target,schedule,tx);
-    if (!schedule.is_workday) bad('휴무일에는 QR 출퇴근을 기록할 수 없습니다. 날짜별 근무 예외를 먼저 등록하세요.');
-    await requireHolidayYear(date.slice(0,4),tx);
+    const { date, schedule: planned } = await scanWorkDate(target,now,tx);
     const rows = await tx`select * from dental_hr.attendance
       where user_id=${target.id} and work_date=${date} for update`;
     const record = rows[0];
-    let action: 'check-in'|'check-out';
-    if (!record?.actual_in) {
+    const schedule = nightDutySchedule(scanDaySchedule(planned,stamp.time),
+      Boolean(record?.night_duty));
+    let earlyExit=false;
+    if (record?.actual_in && !record.lunch_start_at && !record.actual_out &&
+        stamp.time>='13:00' && stamp.time<'15:00') {
+      const leave=await tx`select id from dental_hr.leave_requests
+        where user_id=${target.id} and start_date<=${date}::date and end_date>=${date}::date
+          and status='approved' and type in ('half_pm','hourly') limit 1`;
+      const comp=await tx`select id from dental_hr.comp_time_requests
+        where user_id=${target.id} and work_date=${date}::date and status='approved'
+          and requested_out_at<=${stamp.time} limit 1`;
+      earlyExit=Boolean(leave[0] || comp[0]);
+    }
+    const action: ScanAction=scanAction(record,now,date,earlyExit);
+    if (action==='check-in') {
       if (record?.actual_out) bad('출퇴근 기록을 확인해 주세요.');
-      action='check-in';
       const grace = Number(await setting('late_grace_minutes',tx) || 0);
       const late = lateMinutes(schedule,now,grace);
-      const scheduledIn = schedule.work_start || target.work_start;
+      const scheduledIn = schedule.work_start || stamp.time;
       if (record) await tx`update dental_hr.attendance set actual_in=${stamp.time},
         actual_in_at=${now.toISOString()},late_minutes=${late} where id=${record.id}`;
       else {
@@ -121,9 +131,14 @@ export async function scanAttendance(scannerToken: string, input: any) {
         await syncLateReview(tx,Number(inserted[0].id),target,late);
       }
       if (record) await syncLateReview(tx,Number(record.id),target,late);
+    } else if (action==='lunch-start') {
+      await tx`update dental_hr.attendance set lunch_start=${stamp.time},
+        lunch_start_at=${now.toISOString()} where id=${record.id}`;
+    } else if (action==='lunch-end') {
+      await tx`update dental_hr.attendance set lunch_end=${stamp.time},
+        lunch_end_at=${now.toISOString()} where id=${record.id}`;
+      await syncQrOvertime(tx,target,date,schedule,null);
     } else {
-      if (record.actual_out) bad('출퇴근 기록이 이미 완료되었습니다.');
-      action='check-out';
       await tx`update dental_hr.attendance set actual_out=${stamp.time},
         actual_out_at=${now.toISOString()} where id=${record.id}`;
       await syncQrOvertime(tx,target,date,schedule,now);
@@ -155,6 +170,49 @@ export async function listAttendance(actor: User, query: URLSearchParams) {
       where a.work_date>=${month+'-01'} and a.work_date<${next}
         and a.user_id=${id} order by a.work_date desc,u.name`;
   return rows.map((row: any) => rowDate(row,'work_date'));
+}
+export async function setNightDuty(actor: User, input: any) {
+  if (!managerUp(actor)) denied();
+  const date=validDate(input?.work_date);
+  if (date>today() || ![1,4].includes(weekday(date)))
+    bad('야간진료 담당은 오늘까지의 월요일·목요일에만 지정할 수 있습니다.');
+  if (!Array.isArray(input?.user_ids) || input.user_ids.length>100)
+    bad('야간진료 담당 직원 목록을 확인하세요.');
+  const selected=input.user_ids.map(numberId);
+  if (new Set(selected).size!==selected.length) bad('직원 목록에 중복이 있습니다.');
+  return sql.begin(async (tx:any)=>{
+    const candidates=await tx`select distinct user_id from dental_hr.attendance
+      where work_date=${date}::date and actual_in is not null order by user_id`;
+    const users=new Map<number,User>();
+    for (const candidate of candidates) {
+      const rows=await tx`select * from dental_hr.users where id=${candidate.user_id} for update`;
+      if (rows[0]) users.set(Number(candidate.user_id),userPublic(rows[0]));
+    }
+    const attendance=await tx`select * from dental_hr.attendance
+      where work_date=${date}::date and actual_in is not null order by user_id for update`;
+    const eligible=attendance.filter((a:any)=>{
+      const user=users.get(Number(a.user_id));
+      return user?.status==='active' && ['manager','staff'].includes(user.role);
+    });
+    const ids=new Set(eligible.map((a:any)=>Number(a.user_id)));
+    if (selected.some((id:number)=>!ids.has(id)))
+      bad('당일 출근한 직원만 야간진료 담당으로 지정할 수 있습니다.');
+    let changed=0;
+    for (const attendanceRow of eligible) {
+      const user=users.get(Number(attendanceRow.user_id))!;
+      const duty=selected.includes(user.id);
+      if (Boolean(attendanceRow.night_duty)===duty) continue;
+      await tx`update dental_hr.attendance set night_duty=${duty},
+        updated_by=${actor.id},updated_at=now() where id=${attendanceRow.id}`;
+      const schedule=nightDutySchedule(await scheduleFor(user,date,tx),duty);
+      await syncQrOvertime(tx,user,date,schedule,
+        attendanceRow.actual_out_at ? new Date(attendanceRow.actual_out_at) : null);
+      await audit(tx,actor,'attendance.night-duty','attendance',
+        `${user.id}/${date}`,`${user.name} ${duty?'야간진료 담당':'일반 근무'} 지정`);
+      changed++;
+    }
+    return {ok:true,work_date:date,user_ids:selected,changed};
+  });
 }
 export async function checkIn(actor: User) {
   if (!managerUp(actor)) denied();
@@ -209,6 +267,12 @@ export async function upsertAttendanceInTransaction(actor: User,input: any,tx: a
   const scheduled=validTime(input?.scheduled_in || schedule.work_start || target!.work_start);
   const actualIn=input?.actual_in ? validTime(input.actual_in) : null;
   const actualOut=input?.actual_out ? validTime(input.actual_out) : null;
+  const hasLunchInput=Object.hasOwn(input ?? {},'lunch_start') ||
+    Object.hasOwn(input ?? {},'lunch_end');
+  const inputLunchStart=input?.lunch_start ? validTime(input.lunch_start) : null;
+  const inputLunchEnd=input?.lunch_end ? validTime(input.lunch_end) : null;
+  if (hasLunchInput && Boolean(inputLunchStart)!==Boolean(inputLunchEnd))
+    bad('점심 시작과 끝 시각을 함께 입력하세요.');
   if (actualOut && !actualIn) bad('퇴근 시각을 입력하려면 출근 시각도 필요합니다.');
   const {actualInAt,actualOutAt}=manualAttendanceTimes(date,
     schedule.work_start||scheduled,schedule.work_end,schedule.overnight,actualIn,actualOut);
@@ -223,6 +287,16 @@ export async function upsertAttendanceInTransaction(actor: User,input: any,tx: a
     await tx`select id from dental_hr.users where id=${id} for update`;
     const previous=(await tx`select * from dental_hr.attendance
       where user_id=${id} and work_date=${date} for update`)[0];
+    const lunchStart=hasLunchInput ? inputLunchStart : previous?.lunch_start ?? null;
+    const lunchEnd=hasLunchInput ? inputLunchEnd : previous?.lunch_end ?? null;
+    const lunchStartAt=lunchStart ? scheduledStartAt(date,lunchStart) : null;
+    const lunchEndAt=lunchEnd ? scheduledStartAt(date,lunchEnd) : null;
+    if ((lunchStartAt && (!actualInAt || lunchStartAt<=actualInAt ||
+        (actualOutAt && lunchStartAt>=actualOutAt))) ||
+        (lunchEndAt && (!lunchStartAt || lunchEndAt<=lunchStartAt ||
+        (actualOutAt && lunchEndAt>=actualOutAt))))
+      bad('점심 기록은 출근과 퇴근 사이에 순서대로 입력하세요.');
+    const effectiveSchedule=nightDutySchedule(schedule,Boolean(previous?.night_duty));
     const lateChanged=lateCalculationChanged(previous,scheduled,actualIn,late);
     const priorReview=previous ? (await tx`select * from dental_hr.late_reviews
       where attendance_id=${previous.id} for update`)[0] : null;
@@ -232,21 +306,25 @@ export async function upsertAttendanceInTransaction(actor: User,input: any,tx: a
     const excused=lateChanged ? false : Boolean(previous?.excused);
     const saved=await tx`insert into dental_hr.attendance
     (user_id,work_date,scheduled_in,actual_in,actual_out,actual_in_at,actual_out_at,
-      late_minutes,late_reason,
+      lunch_start,lunch_end,lunch_start_at,lunch_end_at,late_minutes,late_reason,
       excused,note,updated_by,updated_at)
     values (${id},${date},${scheduled},${actualIn},${actualOut},
-      ${actualInAt?.toISOString()??null},${actualOutAt?.toISOString()??null},${late},
+      ${actualInAt?.toISOString()??null},${actualOutAt?.toISOString()??null},
+      ${lunchStart},${lunchEnd},${lunchStartAt?.toISOString()??null},
+      ${lunchEndAt?.toISOString()??null},${late},
       ${reason},${excused},${note},${actor.id},now())
     on conflict (user_id,work_date) do update set
       scheduled_in=excluded.scheduled_in,actual_in=excluded.actual_in,
       actual_out=excluded.actual_out,actual_in_at=excluded.actual_in_at,
-      actual_out_at=excluded.actual_out_at,late_minutes=excluded.late_minutes,
+      actual_out_at=excluded.actual_out_at,lunch_start=excluded.lunch_start,
+      lunch_end=excluded.lunch_end,lunch_start_at=excluded.lunch_start_at,
+      lunch_end_at=excluded.lunch_end_at,late_minutes=excluded.late_minutes,
       late_reason=excluded.late_reason,excused=excluded.excused,note=excluded.note,
       updated_by=excluded.updated_by,updated_at=excluded.updated_at returning id`;
     if (lateChanged) await syncLateReview(tx,Number(saved[0].id),target!,late);
     if (lateReviewReset) await audit(tx,actor,'late.review-reset','attendance',Number(saved[0].id),
       `${target!.name} ${date} 이전 상태 ${priorReview.status}`);
-    const overtime=await syncQrOvertime(tx,target!,date,schedule,actualOutAt);
+    const overtime=await syncQrOvertime(tx,target!,date,effectiveSchedule,actualOutAt);
     await syncCompTimeUse(tx,target!,date,actualOutAt);
     await audit(tx,actor,'attendance.edit','attendance',`${target!.name}/${date}`,
       `${actualIn||'-'}~${actualOut||'-'} 지각 ${late}분`);

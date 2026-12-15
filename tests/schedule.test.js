@@ -15,6 +15,9 @@ test('holiday and employee override determine leave, lateness, and overnight wor
   seed();
   t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const owner = db.prepare("SELECT * FROM users WHERE role='owner'").get();
+  const managerId = A.createStaff(owner,{username:'schedule_manager',name:'일정 실장',role:'manager',
+    hire_date:'2026-01-01',annual_total:15,password:'manager-test-12345'}).id;
+  const manager = db.prepare('SELECT * FROM users WHERE id=?').get(managerId);
   const staffId = A.createStaff(owner, {
     username: 'shift_staff', name: '교대 직원', hire_date: '2026-01-01',
     annual_total: 15, password: 'staff-test-12345',
@@ -54,6 +57,7 @@ test('holiday and employee override determine leave, lateness, and overnight wor
   const leave = A.createLeave(staff, { type: 'annual', start_date: '2026-12-25' });
   const overrideId = A.listSchedule(owner, { month: '2026-12' }).overrides[0].id;
   A.deleteScheduleOverride(owner, overrideId);
+  A.decide('leave', manager, leave.id, { status: 'approved' });
   assert.throws(() => A.decide('leave', owner, leave.id, { status: 'approved' }), /근무일정이 변경/);
   A.upsertAttendance(owner, { user_id: staffId, work_date: '2026-12-25', actual_in: '09:30' });
   assert.equal(db.prepare('SELECT late_minutes FROM attendance WHERE user_id=? AND work_date=?')

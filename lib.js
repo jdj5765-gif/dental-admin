@@ -60,6 +60,19 @@ function weeklyScheduleConfigured(userId) {
     .get(userId).n === 7;
 }
 
+function clinicSchedule(weekday) {
+  const clinic = db.prepare(`SELECT is_open,open_time,close_time FROM clinic_weekly_hours
+    WHERE weekday=?`).get(weekday);
+  if (!clinic) return null;
+  const workday = Boolean(clinic.is_open);
+  const opening = toMinutes(clinic.open_time);
+  const startMinute = opening === null ? null : (opening + 1410) % 1440;
+  const start = workday && startMinute !== null
+    ? `${pad(Math.floor(startMinute / 60))}:${pad(startMinute % 60)}` : null;
+  const end = workday ? (weekday === 1 || weekday === 4 ? '19:00' : clinic.close_time) : null;
+  return { workday, start, end, source: 'clinic', note: '', overnight: false };
+}
+
 function effectiveSchedule(user, date) {
   const override = db.prepare(`SELECT is_workday,work_start,work_end,note
     FROM work_overrides WHERE user_id=? AND work_date=?`).get(user.id, date);
@@ -75,7 +88,6 @@ function effectiveSchedule(user, date) {
     workday: false, start: user.work_start, end: user.work_end,
     source: 'holiday', note: holiday.name, overnight: false,
   };
-  const workDays = new Set(String(user.work_days || get('work_days')).split(',').map(Number));
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
   const weekly = db.prepare(`SELECT is_workday,work_start,work_end FROM staff_weekly_schedules
     WHERE user_id=? AND weekday=?`).get(user.id, weekday);
@@ -84,6 +96,9 @@ function effectiveSchedule(user, date) {
     source: 'weekly', note: '',
     overnight: Boolean(weekly.is_workday && weekly.work_end <= weekly.work_start),
   };
+  const clinic = clinicSchedule(weekday);
+  if (clinic) return clinic;
+  const workDays = new Set(String(user.work_days || get('work_days')).split(',').map(Number));
   const workday = workDays.has(weekday);
   return {
     workday, start: user.work_start, end: user.work_end,
@@ -131,5 +146,6 @@ function calcLate(scheduledIn, actualIn, afterMidnight = false) {
 module.exports = {
   get, setSetting, allSettings, audit, koreanStamp, today, nowTime, thisMonth, shiftMonth,
   toMinutes, diffMinutes, eachDate, shiftDate, effectiveSchedule, weeklyScheduleConfigured,
+  clinicSchedule,
   calcLeaveDays, leaveSummary, calcLate, pad,
 };

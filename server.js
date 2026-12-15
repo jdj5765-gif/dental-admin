@@ -140,6 +140,7 @@ async function route(req, res, url) {
     case 'GET /api/overtime/summary': return send(res, 200, A.overtimeSummary(user));
     case 'POST /api/overtime':        return send(res, 200, A.createOvertime(user, body));
     case 'GET /api/attendance':       return send(res, 200, A.listAttendance(user, q));
+    case 'POST /api/attendance/night-duty': return send(res, 200, A.setNightDuty(user, body));
     case 'GET /api/attendance-corrections':
       return send(res, 200, A.listAttendanceCorrections(user, q));
     case 'POST /api/attendance-corrections':

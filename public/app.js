@@ -394,7 +394,14 @@ const PAGES = {
     setTitle('대시보드', `${S.month} 기준 · 오늘 ${d.today}`);
 
     const a = d.myToday;
-    const todayAttendance = canManageClinic() && Array.isArray(d.todayAttendance) ? d.todayAttendance : null;
+    const currentRecords = canManageClinic()
+      ? await api('GET', `/api/attendance?month=${d.today.slice(0, 7)}`) : [];
+    const todayRecords = currentRecords.filter((r) => r.work_date === d.today);
+    const todayAttendance = canManageClinic() && Array.isArray(d.todayAttendance)
+      ? d.todayAttendance.map((r) => ({ ...r,
+        ...todayRecords.find((entry) => String(entry.user_id) === String(r.user_id)) })) : null;
+    const nightDutyDay = [1, 4].includes(new Date(`${d.today}T00:00:00Z`).getUTCDay());
+    const checkedInToday = todayRecords.filter((r) => r.actual_in);
     const pct = (v, t) => (t ? Math.min(100, Math.round((v / t) * 100)) : 0);
     const maxOt = Math.max(60, ...d.overtime.byUser.map((x) => x.minutes));
 
@@ -444,16 +451,18 @@ const PAGES = {
       </div>
 
       ${todayAttendance ? `<div class="card">
-        <div class="head"><h3>오늘 전 직원 출퇴근</h3><div class="spacer"></div>
-          <span class="tag pending">${todayAttendance.length}명</span></div>
-        <p class="sub-desc">근태 관리 대상 직원 전체를 표시합니다. 출퇴근 QR 기록은 스캔 후 반영됩니다.</p>
+        <div class="head"><h3>오늘 출근 직원</h3><div class="spacer"></div>
+          <span class="tag pending">${todayAttendance.length}명</span>
+          ${nightDutyDay ? `<button class="btn ghost sm" id="nightDutyToday" ${checkedInToday.length ? '' : 'disabled'}>야간진료 담당 지정</button>` : ''}</div>
+        <p class="sub-desc">출근·점심 시작·점심 종료·퇴근 QR 기록을 확인합니다.</p>
         <div class="table-wrap"><table>
-          <thead><tr><th>직원</th><th>출근</th><th>퇴근</th><th>상태</th></tr></thead>
+          <thead><tr><th>직원</th><th>출근</th><th>점심 시작</th><th>점심 종료</th><th>퇴근</th><th>야간진료</th><th>상태</th></tr></thead>
           <tbody>${todayAttendance.map((r) => `<tr>
             <td><b>${esc(r.name)}</b></td>
-            <td>${esc(r.actual_in || '-')}</td><td>${esc(r.actual_out || '-')}</td>
+            <td>${esc(r.actual_in || '-')}</td><td>${esc(r.lunch_start || '-')}</td><td>${esc(r.lunch_end || '-')}</td>
+            <td>${esc(r.actual_out || '-')}</td><td>${r.night_duty ? '담당' : '-'}</td>
             <td><span class="tag ${r.status === 'late' ? 'rejected' : r.status === 'off' ? 'canceled' : r.actual_in ? 'approved' : 'pending'}">${r.status === 'off' ? '비근무일' : r.status === 'late' ? '지각' : r.actual_out ? '퇴근' : r.actual_in ? '근무 중' : '미출근'}</span></td>
-          </tr>`).join('') || '<tr><td colspan="4" class="empty">재직 직원이 없습니다.</td></tr>'}</tbody>
+          </tr>`).join('') || '<tr><td colspan="7" class="empty">오늘 출근 기록이 없습니다.</td></tr>'}</tbody>
         </table></div>
       </div>` : ''}
 
@@ -504,6 +513,7 @@ const PAGES = {
     bindLateReview();
     bindDecide();
     if ($('#ciBtn')) $('#ciBtn').onclick = openAttendanceAction;
+    if ($('#nightDutyToday')) $('#nightDutyToday').onclick = () => nightDutyForm(d.today, checkedInToday);
   },
 
   /* ------------------------------ 직원 관리 ------------------------------ */
@@ -545,7 +555,7 @@ const PAGES = {
         <div class="head"><h3>직원 목록</h3><div class="spacer"></div>
           <span style="color:#8a9099;font-size:13px">재직 · 휴직 · 퇴사 전체 ${rows.length}명</span>
           ${canManage ? '<a class="btn ghost" href="/scanner" target="_blank" rel="noopener">출퇴근 스캔 화면</a><button class="btn ghost" id="copyWeeklyBtn" type="button">근무표 일괄 적용</button><button class="btn bad" id="revokeScanners" type="button">모든 스캔 기기 연결 해제</button><button class="btn yellow" id="addBtn" style="width:auto">＋ 직원 등록</button>' : ''}</div>
-        <p class="sub-desc">직원별 요일 근무표를 등록해야 출퇴근 QR을 사용할 수 있습니다. 치과 운영시간은 참고용이며 직원 근무시간으로 자동 적용되지 않습니다.</p>
+        <p class="sub-desc">직원은 별도 근무표 등록 없이 QR로 출퇴근을 기록할 수 있습니다. 평소와 다른 근무시간만 직원별로 설정하세요.</p>
         <div class="table-wrap"><table>
         <thead><tr>
           <th>이름</th><th>아이디</th><th>권한</th><th>직책</th><th>입사일</th><th>근속</th><th>상태</th>
@@ -559,7 +569,7 @@ const PAGES = {
           <td>${u.hire_date}</td>
           <td>${tenure(u.hire_date)}</td>
           <td>${u.status === 'active' ? '재직' : `<span class="tag canceled">${WORK_STATUS[u.status]}</span>`}</td>
-          <td>${u.role === 'owner' ? '관리 전용' : u.role === 'director' ? '기록 보관' : u.schedule_configured ? '<span class="tag approved">설정 완료</span>' : '<span class="tag canceled">설정 필요 · QR 대기</span>'}</td>
+          <td>${u.role === 'owner' ? '관리 전용' : u.role === 'director' ? '기록 보관' : u.schedule_configured ? '<span class="tag approved">개별 설정</span>' : '기본 시간 적용'}</td>
           <td class="num">${u.role === 'owner' ? '관리 전용' : u.role === 'director' ? '기록 보관' : u.leave.confirmed ? `${u.leave.remain} / ${u.leave.total}일` : '<span class="tag canceled">올해 지급 확인 필요</span>'}</td>
           <td class="num">
             ${!isDemoViewer() && ['manager','staff'].includes(u.role) && u.status === 'active' && u.id === S.me.id ? `<button class="btn ghost sm" data-badge="${u.id}">내 출퇴근 QR</button>` : ''}
@@ -686,7 +696,9 @@ const PAGES = {
             <td>${r.start_date}${r.end_date !== r.start_date ? ` ~ ${r.end_date}` : ''}</td>
             <td class="num">${r.days}일</td>
             <td>${esc(r.reason || '-')}</td>
-            <td><span class="tag ${r.status}">${STATUS_NAME[r.status]}</span></td>
+            <td><span class="tag ${r.status}">${r.status === 'pending'
+              ? r.approval_path === 'owner_only' ? '대표원장 확인 대기' : r.manager_confirmed_by ? '대표원장 최종 대기' : '실장 확인 대기'
+              : STATUS_NAME[r.status]}</span></td>
             <td>${esc(r.decider || '-')}</td>
             <td class="num">${actionButtons('leave', r)}</td>
           </tr>`).join('') || '<tr><td colspan="8" class="empty">내역이 없습니다.</td></tr>'}</tbody>
@@ -697,7 +709,9 @@ const PAGES = {
     $('#exportLeave').onclick = () => downloadHrCsv(`닥터배치과-연차-${S.month}`,
       ['직원', '구분', '시작일', '종료일', '차감일수', '사유', '상태', '처리자'],
       rows.map((r) => [r.name, LEAVE_TYPE[r.type] || r.type, r.start_date, r.end_date,
-        r.days, r.reason, STATUS_NAME[r.status] || r.status, r.decider]));
+        r.days, r.reason, r.status === 'pending'
+          ? r.approval_path === 'owner_only' ? '대표원장 확인 대기' : r.manager_confirmed_by ? '대표원장 최종 대기' : '실장 확인 대기'
+          : STATUS_NAME[r.status] || r.status, r.decider]));
     if ($('#newBtn')) $('#newBtn').onclick = () => {
       const canPick = canManageClinic();
       modal('연차 신청', `
@@ -754,9 +768,11 @@ const PAGES = {
       <div class="card">
         <div class="head"><h3>신청 내역</h3></div>
         <div class="table-wrap"><table>
-          <thead><tr><th>직원</th><th>날짜</th><th>시간</th><th class="num">합계</th><th>사유</th><th>상태</th><th>처리자</th><th class="num">처리</th></tr></thead>
+          <thead><tr><th>직원</th><th>날짜</th><th>시간</th><th class="num">점심 근무</th><th class="num">퇴근 후</th><th class="num">합계</th><th>사유</th><th>상태</th><th>처리자</th><th class="num">처리</th></tr></thead>
           <tbody>${rows.map((r) => `<tr>
             <td>${esc(r.name)}</td><td>${r.work_date}</td><td>${r.start_time} ~ ${r.end_time}</td>
+            <td class="num">${r.lunch_minutes == null ? '-' : hm(r.lunch_minutes)}</td>
+            <td class="num">${r.after_hours_minutes == null ? '-' : hm(r.after_hours_minutes)}</td>
             <td class="num">${hm(r.minutes)}</td><td>${esc(r.reason || '-')}</td>
             <td><span class="tag ${r.status}">${r.status === 'pending'
               ? r.approval_path === 'owner_only' ? '대표원장 확인 대기' : r.manager_confirmed_by ? '대표원장 최종 대기' : '실장 확인 대기'
@@ -765,7 +781,7 @@ const PAGES = {
             <td class="num">${actionButtons('overtime', r)}
               ${canManageClinic() && ['manager','staff'].includes(r.role) && ['approved', 'recorded'].includes(r.status)
                 ? `<button class="btn ghost sm" data-ot-edit="${r.id}">기록 수정</button>` : ''}</td>
-          </tr>`).join('') || '<tr><td colspan="8" class="empty">내역이 없습니다.</td></tr>'}</tbody>
+          </tr>`).join('') || '<tr><td colspan="10" class="empty">내역이 없습니다.</td></tr>'}</tbody>
         </table></div>
       </div>
       ${compTime.error ? isDemoViewer() ? '' : `<div class="card note">조기퇴근 내역을 불러오지 못했습니다: ${esc(compTime.error)}</div>` : `
@@ -795,8 +811,8 @@ const PAGES = {
     bindMonth();
     bindDecide();
     $('#exportOvertime').onclick = () => downloadHrCsv(`닥터배치과-초과근무-${S.month}`,
-      ['직원', '날짜', '시작', '종료', '분', '사유', '상태', '처리자'],
-      rows.map((r) => [r.name, r.work_date, r.start_time, r.end_time, r.minutes,
+      ['직원', '날짜', '시작', '종료', '점심 근무(분)', '퇴근 후(분)', '합계(분)', '사유', '상태', '처리자'],
+      rows.map((r) => [r.name, r.work_date, r.start_time, r.end_time, r.lunch_minutes, r.after_hours_minutes, r.minutes,
         r.reason, STATUS_NAME[r.status] || r.status, r.decider]));
     const overtimeForm = (row) => modal(row ? '초과근무 기록 수정' : '초과근무 신청', `
       ${row ? `<p class="sub-desc">확정된 기록을 수정하면 기존 승인이 초기화되고 새 승인 절차가 시작됩니다.</p>
@@ -876,10 +892,10 @@ const PAGES = {
         ${canManage ? `<div style="margin-top:10px"><button class="btn ghost sm" id="importHolidays" ${data.holiday_year?.reviewed_by ? 'disabled' : ''}>한국 공휴일 가져오기</button>
           <button class="btn ok sm" id="confirmHolidays" ${data.holiday_year?.reviewed_at ? 'disabled' : ''}>올해 공휴일 확인</button></div>` : ''}
       </div>
-      <div class="card note">근무일 판정 순서: <b>직원별 날짜 일정 → 치과 휴무일 → 직원별 요일 근무표</b>. 직원 목록에서 요일별 실제 근무시간을 먼저 등록하세요. 휴무일에도 근무하는 직원은 날짜별 근무로 지정합니다. 야간 근무는 시작 날짜로 기록합니다.</div>
+      <div class="card note">직원별 일정이 없으면 치과 운영시간을 기준으로 근무시간을 자동 적용합니다. 특정 직원의 반복 근무시간이나 날짜별 예외만 따로 등록하세요. 출근 여부는 QR 기록으로 확인합니다.</div>
       <div class="card">
-        <div class="head"><h3>치과 운영시간 · 참고용</h3></div>
-        <p class="sub-desc">직원 개인 근무표로 자동 적용되지 않습니다. 평일 점심시간은 13:00~14:30입니다.</p>
+        <div class="head"><h3>치과 운영시간 · 기본 기준</h3></div>
+        <p class="sub-desc">기본 출근 시각은 운영 시작 30분 전입니다. 평일 점심시간은 13:00~14:30입니다.</p>
         <div class="table-wrap"><table><thead><tr><th>요일</th><th>운영시간</th></tr></thead>
           <tbody>${clinicHours.map((h) => `<tr><td>${WEEKDAYS.find(([day]) => day === h.weekday)?.[1]}요일</td><td>${h.is_open ? `${esc(h.open_time)}~${esc(h.close_time)}` : '휴무'}</td></tr>`).join('')}</tbody>
         </table></div>
@@ -939,7 +955,7 @@ const PAGES = {
       }
       const isWorkday = row ? row.is_workday !== 0 : base?.is_workday ?? true;
       modal(row ? '직원별 일정 수정' : '직원별 일정 등록', `
-        <p class="sub-desc">반복 근무시간은 직원 → 요일 근무표에서 등록하세요. 여기서는 특정 날짜만 다를 때 입력합니다. 직원과 날짜를 고르면 기본 근무표를 불러옵니다.</p>
+        <p class="sub-desc">기본 시간과 다른 날짜만 등록하세요. 직원과 날짜를 고르면 적용 중인 근무시간을 불러옵니다.</p>
         <label class="field"><span>직원</span><select name="user_id" id="overrideUser">${eligible.map((s) => `<option value="${s.id}" ${initialId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
         <label class="field"><span>날짜 (야간 근무는 시작 날짜)</span><input name="work_date" id="overrideDate" type="date" value="${esc(initialDate)}" required /></label>
         <label class="field"><span>근무 여부</span><select name="is_workday" id="overrideWorkday"><option value="1" ${isWorkday ? 'selected' : ''}>근무</option><option value="0" ${isWorkday ? '' : 'selected'}>휴무</option></select></label>
@@ -1010,9 +1026,13 @@ const PAGES = {
       api('GET', `/api/attendance-corrections?month=${S.month}`),
     ]);
     const isManager = canManageClinic();
+    const today = todayStr();
+    const nightDutyDay = [1, 4].includes(new Date(`${today}T00:00:00Z`).getUTCDay());
+    const checkedInToday = rows.filter((r) => r.work_date === today && r.actual_in);
     const confirmedLate = lateReviews.filter((r) => r.status === 'approved' || r.status === 'recorded');
     view.innerHTML = `
       ${monthToolbar(`<button class="btn ghost" id="exportAttendance">이번 달 CSV</button>${isManager ? '<button class="btn" id="editBtn">근태 기록 입력 · 수정</button>' : ''}
+        ${isManager && nightDutyDay && checkedInToday.length ? '<button class="btn ghost" id="nightDutyAttendance">오늘 야간진료 담당 지정</button>' : ''}
         ${!isDemoViewer() && ['staff','manager'].includes(S.me.role)
           ? '<button class="btn yellow" id="requestCorrection">출퇴근 누락·수정 신청</button>' : ''}`)}
       <div class="grid g3">
@@ -1025,16 +1045,18 @@ const PAGES = {
           <span style="color:#8a9099;font-size:13px">${S.month}${settings.late_grace_minutes ? ` · 유예 ${settings.late_grace_minutes}분 적용` : ''}</span></div>
         <p class="sub-desc">대표원장 또는 실장이 수정하면 누가 무엇을 바꿨는지 변경 이력에 남습니다.</p>
         <div class="table-wrap"><table>
-          <thead><tr><th>날짜</th><th>직원</th><th>예정 출근</th><th>실제 출근</th><th>퇴근</th><th class="num">지각</th><th>사유</th><th>수정자</th>${isManager ? '<th class="num">관리</th>' : ''}</tr></thead>
+          <thead><tr><th>날짜</th><th>직원</th><th>예정 출근</th><th>실제 출근</th><th>점심 시작</th><th>점심 종료</th><th>퇴근</th><th>야간진료</th><th class="num">지각</th><th>사유</th><th>수정자</th>${isManager ? '<th class="num">관리</th>' : ''}</tr></thead>
           <tbody>${rows.map((a) => `<tr>
             <td>${esc(a.work_date)}</td><td>${esc(a.name)}</td><td>${esc(a.scheduled_in || '-')}</td>
             <td>${esc(a.actual_in || '-')}${a.actual_in_at && koreaDate(new Date(a.actual_in_at)) !== a.work_date ? ' (다음 날)' : ''}</td>
+            <td>${esc(a.lunch_start || '-')}</td><td>${esc(a.lunch_end || '-')}</td>
             <td>${esc(a.actual_out || '-')}${a.actual_out_at && koreaDate(new Date(a.actual_out_at)) !== a.work_date ? ' (다음 날)' : ''}</td>
+            <td>${a.night_duty ? '담당' : '-'}</td>
             <td class="num">${a.excused ? '<span class="tag canceled">예외</span>' : a.late_minutes > 0 ? `<b style="color:#c53030">${a.late_minutes}분</b>` : '-'}</td>
             <td>${esc(a.late_reason || a.note || '-')}</td>
             <td>${esc(a.editor || '-')}</td>
-            ${isManager ? `<td class="num">${['manager','staff'].includes(staff.find((s) => s.id === a.user_id)?.role) ? `<button class="btn ghost sm" data-att='${esc(JSON.stringify({ user_id: a.user_id, work_date: a.work_date, scheduled_in: a.scheduled_in, actual_in: a.actual_in, actual_out: a.actual_out, late_reason: a.late_reason, excused: a.excused, note: a.note }))}'>수정</button>` : '-'}</td>` : ''}
-          </tr>`).join('') || `<tr><td colspan="${isManager ? 9 : 8}" class="empty">기록이 없습니다.</td></tr>`}</tbody>
+            ${isManager ? `<td class="num">${['manager','staff'].includes(staff.find((s) => s.id === a.user_id)?.role) ? `<button class="btn ghost sm" data-att='${esc(JSON.stringify({ user_id: a.user_id, work_date: a.work_date, scheduled_in: a.scheduled_in, actual_in: a.actual_in, lunch_start: a.lunch_start, lunch_end: a.lunch_end, actual_out: a.actual_out, late_reason: a.late_reason, excused: a.excused, note: a.note }))}'>수정</button>` : '-'}</td>` : ''}
+          </tr>`).join('') || `<tr><td colspan="${isManager ? 12 : 11}" class="empty">기록이 없습니다.</td></tr>`}</tbody>
         </table></div>
       </div>
       <div class="card">
@@ -1056,7 +1078,7 @@ const PAGES = {
       <div class="card">
         <div class="head"><h3>출퇴근 누락·수정 신청</h3><div class="spacer"></div><span>${S.month}</span></div>
         <div class="table-wrap"><table>
-          <thead><tr><th>날짜</th><th>직원</th><th>신청 출근</th><th>신청 퇴근</th><th>사유</th><th>상태</th><th class="num">처리</th></tr></thead>
+          <thead><tr><th>날짜</th><th>직원</th><th>신청 출근</th><th>신청 점심 시작</th><th>신청 점심 종료</th><th>신청 퇴근</th><th>사유</th><th>상태</th><th class="num">처리</th></tr></thead>
           <tbody>${corrections.map((r) => {
             const canManagerDecide = S.me.role === 'manager' && r.role === 'staff' &&
               r.status === 'pending' && !r.manager_confirmed_at;
@@ -1067,38 +1089,64 @@ const PAGES = {
                 : r.manager_confirmed_at ? '대표원장 최종 대기' : '실장 확인 대기'
               : STATUS_NAME[r.status] || r.status;
             return `<tr><td>${esc(r.work_date)}</td><td>${esc(r.name)}</td>
-              <td>${esc(r.requested_in)}</td><td>${esc(r.requested_out || '-')}</td>
+              <td>${esc(r.requested_in)}</td><td>${esc(r.requested_lunch_start || '-')}</td>
+              <td>${esc(r.requested_lunch_end || '-')}</td><td>${esc(r.requested_out || '-')}</td>
               <td>${esc(r.reason)}</td><td>${esc(status)}</td><td class="num">
               ${canManagerDecide || canOwnerDecide ? `<button class="btn ok sm" data-correction-decide="${r.id}" data-status="approved">${canManagerDecide ? '실장 확인' : '최종 승인'}</button>
                 <button class="btn ghost sm" data-correction-decide="${r.id}" data-status="rejected">반려</button>` : ''}
               ${r.status === 'pending' && String(r.user_id) === String(S.me.id)
                 ? `<button class="btn ghost sm" data-correction-cancel="${r.id}">취소</button>` : ''}
               </td></tr>`;
-          }).join('') || '<tr><td colspan="7" class="empty">신청 내역이 없습니다.</td></tr>'}</tbody>
+          }).join('') || '<tr><td colspan="9" class="empty">신청 내역이 없습니다.</td></tr>'}</tbody>
         </table></div>
       </div>`;
     bindMonth();
     bindLateReview();
+    if ($('#nightDutyAttendance')) $('#nightDutyAttendance').onclick = () => nightDutyForm(today, checkedInToday);
     $('#exportAttendance').onclick = () => downloadHrCsv(`닥터배치과-출퇴근-${S.month}`,
-      ['날짜', '직원', '예정 출근', '실제 출근', '퇴근', '지각(분)', '지각 사유', '예외 처리', '메모', '수정자'],
-      rows.map((a) => [a.work_date, a.name, a.scheduled_in, a.actual_in, a.actual_out,
+      ['날짜', '직원', '예정 출근', '실제 출근', '점심 시작', '점심 종료', '퇴근', '야간진료', '지각(분)', '지각 사유', '예외 처리', '메모', '수정자'],
+      rows.map((a) => [a.work_date, a.name, a.scheduled_in, a.actual_in, a.lunch_start, a.lunch_end, a.actual_out, a.night_duty ? '담당' : '',
         a.late_minutes, a.late_reason, a.excused ? '예' : '아니요', a.note, a.editor]));
     if (isManager) {
       $('#editBtn').onclick = () => attendanceForm(staff, null);
       $$('[data-att]').forEach((b) => { b.onclick = () => attendanceForm(staff, JSON.parse(b.dataset.att)); });
     }
-    if ($('#requestCorrection')) $('#requestCorrection').onclick = () => modal('출퇴근 누락·수정 신청', `
+    if ($('#requestCorrection')) $('#requestCorrection').onclick = () => {
+      modal('출퇴근 누락·수정 신청', `
       <p class="sub-desc">본인의 출퇴근 시각을 신청합니다. ${S.me.role === 'manager' ? '대표원장이 승인합니다.' : '실장 확인 후 대표원장이 최종 승인합니다.'}</p>
-      <label class="field"><span>날짜</span><input name="work_date" type="date" value="${todayStr()}" required /></label>
+      <label class="field"><span>날짜</span><input name="work_date" id="correctionDate" type="date" value="${todayStr()}" required /></label>
       <div class="row">
         <label class="field"><span>출근 시각</span><input name="actual_in" type="time" required /></label>
         <label class="field"><span>퇴근 시각 (선택)</span><input name="actual_out" type="time" /></label>
       </div>
+      <div class="row">
+        <label class="field"><span>점심 시작 (선택)</span><input name="lunch_start" type="time" /></label>
+        <label class="field"><span>점심 종료 (선택)</span><input name="lunch_end" type="time" /></label>
+      </div>
+      <p class="sub-desc">점심시간 근무를 신청하려면 시작과 종료를 모두 입력하세요.</p>
       <label class="field"><span>수정 사유</span><textarea name="reason" maxlength="500" required></textarea></label>`,
     async (body, close) => {
       await api('POST', '/api/attendance-corrections', body);
       close(); toast('출퇴근 수정 신청을 접수했습니다.'); render();
     });
+      const host = $('#modal');
+      let requestId = 0;
+      const fillCurrent = async () => {
+        const currentRequest = ++requestId;
+        const date = $('#correctionDate', host).value;
+        if (!date) return;
+        const records = date.slice(0, 7) === S.month ? rows
+          : await api('GET', `/api/attendance?month=${date.slice(0, 7)}`);
+        if (currentRequest !== requestId) return;
+        const current = records.find((r) => r.work_date === date && String(r.user_id) === String(S.me.id));
+        for (const [name, field] of [['actual_in', 'actual_in'], ['actual_out', 'actual_out'],
+          ['lunch_start', 'lunch_start'], ['lunch_end', 'lunch_end']]) {
+          host.querySelector(`[name="${name}"]`).value = current?.[field] || '';
+        }
+      };
+      $('#correctionDate', host).onchange = () => fillCurrent().catch((error) => toast(error.message, true));
+      fillCurrent().catch((error) => toast(error.message, true));
+    };
     $$('[data-correction-decide]').forEach((button) => {
       button.onclick = async () => {
         const status = button.dataset.status;
@@ -1323,18 +1371,18 @@ function actionButtons(kind, r) {
   if (isDemoViewer()) return '-';
   if (r.role === 'owner' || r.role === 'director') return '-';
   const out = [];
-  const canDecide = kind === 'overtime'
-    ? (S.me.role === 'manager' && r.approval_path === 'two_stage' && !r.manager_confirmed_by) ||
-      (S.me.role === 'owner' && (r.approval_path === 'owner_only' || Boolean(r.manager_confirmed_by)))
-    : S.canApprove;
+  const managerStep = S.me.role === 'manager' && r.approval_path === 'two_stage' &&
+    !r.manager_confirmed_by && String(r.user_id) !== String(S.me.id);
+  const ownerStep = S.me.role === 'owner' && String(r.user_id) !== String(S.me.id) &&
+    (r.approval_path === 'owner_only' || Boolean(r.manager_confirmed_by));
+  const canDecide = managerStep || ownerStep;
   if (r.status === 'pending' && canDecide) {
-    const label = kind === 'overtime'
-      ? S.me.role === 'manager' ? '실장 확인' : '최종 확정' : '승인';
+    const label = managerStep ? '실장 확인' : kind === 'overtime' ? '최종 확정' : '최종 승인';
     out.push(`<button class="btn ok sm" data-dec="approved" data-kind="${kind}" data-id="${r.id}">${label}</button>`);
-    if (kind !== 'overtime' || S.me.role === 'owner')
+    if (ownerStep)
       out.push(`<button class="btn bad sm" data-dec="rejected" data-kind="${kind}" data-id="${r.id}">반려</button>`);
   }
-  if (r.status === 'pending' && r.user_id === S.me.id) {
+  if (r.status === 'pending' && String(r.user_id) === String(S.me.id)) {
     out.push(`<button class="btn ghost sm" data-cancel="${kind}:${r.id}">취소</button>`);
   }
   return out.join(' ') || '-';
@@ -1417,12 +1465,28 @@ function tenure(hireDate) {
 
 const WEEKDAYS = [[1, '월'], [2, '화'], [3, '수'], [4, '목'], [5, '금'], [6, '토'], [7, '일']];
 
+function nightDutyForm(date, checkedInRows) {
+  if (!checkedInRows.length) { toast('오늘 출근한 직원이 없습니다.', true); return; }
+  modal(`${date} 야간진료 담당`, `
+    <p class="sub-desc">오늘 출근한 직원 중 21:00까지 근무하는 사람을 선택하세요. 선택하지 않은 직원은 기존 근무 기준을 따릅니다.</p>
+    <fieldset class="field"><legend>야간진료 담당 직원</legend>
+      ${checkedInRows.map((row) => `<label style="display:flex;align-items:center;gap:8px;margin:8px 0">
+        <input type="checkbox" name="night-duty" value="${Number(row.user_id)}" style="width:18px" ${row.night_duty ? 'checked' : ''} />
+        ${esc(row.name)} · 출근 ${esc(row.actual_in)}</label>`).join('')}
+    </fieldset>`,
+  async (_data, close) => {
+    const userIds = $$('input[name="night-duty"]:checked', $('#modal')).map((el) => Number(el.value));
+    await api('POST', '/api/attendance/night-duty', { work_date: date, user_ids: userIds });
+    close(); toast(`야간진료 담당 ${userIds.length}명을 저장했습니다.`); render();
+  });
+}
+
 async function weeklyScheduleForm(u) {
   if (!u) return;
   try {
     const schedule = await api('GET', `/api/staff/${u.id}/weekly-schedule`);
     modal(`${u.name} 요일 근무표`, `
-      <p class="sub-desc">요일마다 실제 근무 시작과 종료를 입력하세요. 휴무 요일은 체크를 해제합니다. 야간 근무는 종료 시간이 시작 시간보다 빠르면 다음 날 종료로 계산합니다.</p>
+      <p class="sub-desc">기본 근무시간과 다른 요일이 반복될 때만 설정하세요. 휴무 요일은 체크를 해제합니다. 종료 시간이 시작 시간보다 빠르면 다음 날 퇴근으로 계산합니다.</p>
       ${WEEKDAYS.map(([day, label]) => {
         const row = schedule.rows.find((item) => item.weekday === day);
         return `<div class="row" style="align-items:center">
@@ -1670,6 +1734,11 @@ function attendanceForm(staff, a) {
       <label class="field"><span>실제 출근</span><input name="actual_in" type="time" value="${a && a.actual_in ? a.actual_in : ''}" /></label>
       <label class="field"><span>퇴근</span><input name="actual_out" type="time" value="${a && a.actual_out ? a.actual_out : ''}" /></label>
     </div>
+    <div class="row">
+      <label class="field"><span>점심 시작</span><input name="lunch_start" type="time" value="${a && a.lunch_start ? a.lunch_start : ''}" /></label>
+      <label class="field"><span>점심 종료</span><input name="lunch_end" type="time" value="${a && a.lunch_end ? a.lunch_end : ''}" /></label>
+    </div>
+    <p class="sub-desc">점심시간 근무 기록은 두 시각을 함께 입력해야 합니다.</p>
     <label class="field"><span>지각 사유</span><input name="late_reason" value="${a ? esc(a.late_reason) : ''}" placeholder="예: 대중교통 지연" /></label>
     <label class="field"><span>메모</span><input name="note" value="${a ? esc(a.note || '') : ''}" /></label>
     <div class="note">지각 예외 처리는 실장 확인 후 대표원장이 최종 반려할 때 반영됩니다.</div>`,

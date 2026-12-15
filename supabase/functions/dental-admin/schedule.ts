@@ -1,15 +1,13 @@
 import { sql } from './db.ts';
 import { previousShiftEligible } from './reconcile.ts';
+import { clinicDefaultSchedule, type WorkSchedule } from './schedule_policy.ts';
+export { scanDaySchedule } from './schedule_policy.ts';
+export type { WorkSchedule } from './schedule_policy.ts';
 import {
   bad, dayRange, durationMinutes, kstStamp, shiftDate, validDate,
   weekday, type User,
 } from './utils.ts';
 
-export type WorkSchedule = {
-  work_date: string; is_workday: boolean; work_start: string | null;
-  work_end: string | null; overnight: boolean; source: 'override' | 'holiday' | 'weekly' | 'legacy';
-  note: string;
-};
 export async function scheduleFor(user: User, dateInput: unknown, db: any = sql): Promise<WorkSchedule> {
   const date = validDate(dateInput);
   const override = await db`select is_workday,work_start,work_end,note from dental_hr.work_overrides
@@ -36,12 +34,9 @@ export async function scheduleFor(user: User, dateInput: unknown, db: any = sql)
     return { work_date:date,is_workday:isWorkday,work_start:start,work_end:end,
       overnight:Boolean(isWorkday && end! <= start!),source:'weekly',note:'' };
   }
-  const isWorkday = user.work_days.split(',').includes(String(weekday(date)));
-  return { work_date: date, is_workday: isWorkday,
-    work_start: isWorkday ? user.work_start : null,
-    work_end: isWorkday ? user.work_end : null,
-    overnight: isWorkday && user.work_end <= user.work_start,
-    source: 'legacy', note: '' };
+  const clinic = await db`select is_open,open_time,close_time from dental_hr.clinic_weekly_hours
+    where weekday=${weekday(date)}`;
+  return clinicDefaultSchedule(date, clinic[0] ?? null);
 }
 export async function leaveDays(user: User, type: string, start: string, end: string,
   hours: number, hoursPerDay: number, db: any = sql): Promise<number> {
@@ -81,11 +76,9 @@ export function lateMinutes(schedule: WorkSchedule, actualAt: Date, graceMinutes
   const delta = Math.floor((actualAt.getTime() - scheduledStartAt(schedule.work_date, schedule.work_start).getTime()) / 60000);
   return Math.max(0, delta - graceMinutes);
 }
-export async function requireStaffSchedule(user: User, schedule: WorkSchedule, db:any=sql) {
-  if (schedule.source==='override') return;
-  const rows=await db`select count(*)::integer as n from dental_hr.staff_weekly_schedules
-    where user_id=${user.id}`;
-  if (Number(rows[0].n)!==7) bad('직원 요일별 근무표를 먼저 저장하세요.');
+export async function requireStaffSchedule(_user: User, schedule: WorkSchedule, _db:any=sql) {
+  if (schedule.is_workday && (!schedule.work_start || !schedule.work_end))
+    bad('근무시간을 확인하세요.');
 }
 export async function scanWorkDate(user: User, at = new Date(), db: any = sql) {
   const { date } = kstStamp(at);

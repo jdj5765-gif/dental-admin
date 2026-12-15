@@ -1,4 +1,5 @@
 import { sql, audit, leaveSummary } from './db.ts';
+import { clinicDefaultHours } from './schedule_policy.ts';
 import { hashPassword, newToken } from './auth.ts';
 import {
   bad, denied, durationMinutes, HttpError, canViewAll, managerUp, owner, numberId, validDate,
@@ -219,15 +220,18 @@ export async function getWeeklySchedule(actor: User, idInput: unknown) {
   if (!canViewAll(actor) && actor.id !== id) denied();
   const rows = await sql`select * from dental_hr.users where id=${id}`;
   if (!rows[0]) throw new HttpError(404,'직원을 찾을 수 없습니다.');
-  const user = userPublic(rows[0]);
   const saved = await sql`select weekday,is_workday,work_start,work_end
     from dental_hr.staff_weekly_schedules where user_id=${id}`;
+  const clinic = await sql`select weekday,is_open,open_time,close_time
+    from dental_hr.clinic_weekly_hours`;
   const byDay = new Map(saved.map((r: any) => [Number(r.weekday),r]));
+  const clinicByDay = new Map(clinic.map((r: any) => [Number(r.weekday),r]));
   return { user_id:id,configured:saved.length===7,rows:Array.from({length:7},(_,i) => {
     const weekday=i+1, row:any=byDay.get(weekday);
-    const is_workday=row ? Boolean(row.is_workday) : user.work_days.split(',').includes(String(weekday));
-    return {weekday,is_workday,work_start:is_workday ? String(row?.work_start||user.work_start).slice(0,5) : null,
-      work_end:is_workday ? String(row?.work_end||user.work_end).slice(0,5) : null};
+    const defaults=clinicDefaultHours(weekday,clinicByDay.get(weekday) as any ?? null);
+    const is_workday=row ? Boolean(row.is_workday) : defaults.is_workday;
+    return {weekday,is_workday,work_start:is_workday ? String(row?.work_start||defaults.work_start).slice(0,5) : null,
+      work_end:is_workday ? String(row?.work_end||defaults.work_end).slice(0,5) : null};
   })};
 }
 export async function putWeeklySchedule(actor: User, idInput: unknown, input: any) {

@@ -7,7 +7,7 @@ import {
 import { dashboard, canApprove } from './dashboard.ts';
 import {
   checkIn, checkOut, createScannerSession, getBadge, listAttendance, logoutScanner,
-  revokeScanners, rotateBadge, scanAttendance, upsertAttendance,
+  revokeScanners, rotateBadge, scanAttendance, setNightDuty, upsertAttendance,
 } from './attendance.ts';
 import { cancelAttendanceCorrection, createAttendanceCorrection,
   decideAttendanceCorrection, listAttendanceCorrections } from './correction.ts';
@@ -104,6 +104,7 @@ async function route(req: Request, url: URL) {
     case 'PUT /api/comp-time/policy': return confirmCompTimePolicy(user,input);
     case 'GET /api/late-reviews': return listLateReviews(user,url.searchParams);
     case 'GET /api/attendance': return listAttendance(user,url.searchParams);
+    case 'POST /api/attendance/night-duty': return setNightDuty(user,input);
     case 'POST /api/attendance': return upsertAttendance(user,input);
     case 'GET /api/attendance-corrections':
       return listAttendanceCorrections(user,url.searchParams);
