@@ -461,7 +461,7 @@ const PAGES = {
         <div class="head"><h3>오늘 출근 직원</h3><div class="spacer"></div>
           <span class="tag pending">${todayAttendance.length}명</span>
           ${nightDutyDay ? `<button class="btn ghost sm" id="nightDutyToday" ${checkedInToday.length ? '' : 'disabled'}>야간진료 담당 지정</button>` : ''}</div>
-        <p class="sub-desc">출근·점심 시작·점심 종료·퇴근 QR 기록을 확인합니다.</p>
+        <p class="sub-desc">QR 근태 기록(출근, 점심 시작, 점심 종료, 퇴근)을 확인합니다.</p>
         <div class="table-wrap"><table>
           <thead><tr><th>직원</th><th>출근</th><th>점심 시작</th><th>점심 종료</th><th>퇴근</th><th>야간진료</th><th>상태</th></tr></thead>
           <tbody>${todayAttendance.map((r) => `<tr>
