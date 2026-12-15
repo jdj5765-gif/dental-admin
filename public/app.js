@@ -250,12 +250,8 @@ function renderShell() {
         <nav class="nav">${nav}</nav>
       </aside>
       <main class="main">
-        <div class="notice" id="noticeBar"></div>
         <div class="topbar">
-          <div>
-            <h2 id="pageTitle"></h2>
-            <div class="desc" id="pageDesc"></div>
-          </div>
+          <div class="breadcrumb">인사관리 <span aria-hidden="true">›</span> <span id="breadcrumbPage"></span></div>
           <div class="userbox">
             <div class="avatar">${esc(S.me.name.slice(-2))}</div>
             <b>${esc(S.me.name)}</b>
@@ -263,7 +259,14 @@ function renderShell() {
             <button class="btn ghost sm" id="logoutBtn">로그아웃</button>
           </div>
         </div>
+        <div class="main-content">
+          <div class="notice" id="noticeBar"></div>
+          <div class="page-intro">
+            <h2 id="pageTitle"></h2>
+            <div class="desc" id="pageDesc"></div>
+          </div>
         <div id="view"></div>
+        </div>
       </main>
     </div>
     ${isDemoViewer() || !['manager','staff'].includes(S.me.role) ? '' : `<button class="fab" id="fabBtn" title="${canManage ? '출퇴근 기록' : '내 출퇴근 QR 보기'}">${ICON.clock}</button>`}`;
@@ -308,9 +311,10 @@ function renderNotice() {
 
 function setTitle(t, d) {
   S.lastTitle = t; S.lastDesc = d || '';
-  const h = $('#pageTitle'), p = $('#pageDesc');
+  const h = $('#pageTitle'), p = $('#pageDesc'), breadcrumb = $('#breadcrumbPage');
   if (h) h.textContent = t;
   if (p) p.textContent = d || '';
+  if (breadcrumb) breadcrumb.textContent = t;
 }
 
 /** 숫자 타일 (레퍼런스의 큰 숫자 박스) */
