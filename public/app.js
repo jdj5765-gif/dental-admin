@@ -208,6 +208,9 @@ function renderRequiredPasswordChange() {
 const svg = (d, extra = '') => `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${d}${extra}</svg>`;
 const ICON = {
   tooth: `<svg width="17" height="17" viewBox="0 0 24 24" fill="#ffffff"><path d="M12 2c2.2 0 3 .9 5 .9S20.5 2 21 4.4c.5 2.6-.9 5-1.4 7.6-.4 2.2-.3 4.6-1.1 7-.4 1.3-1 2.6-2 2.6-1.3 0-1.4-2.2-1.7-4.2-.3-1.9-.7-3.4-1.8-3.4s-1.5 1.5-1.8 3.4c-.3 2-.4 4.2-1.7 4.2-1 0-1.6-1.3-2-2.6-.8-2.4-.7-4.8-1.1-7C4.9 9.4 3.5 7 4 4.4 4.5 2 6 2.9 7 2.9S9.8 2 12 2z"/></svg>`,
+  clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>'),
+  alarm: svg('<circle cx="12" cy="13" r="8"/><path d="M3 5l3-3m12 0 3 3M12 9v4l-2 2M6 20l-1 2m13-2 1 2"/>'),
+  calendar: svg('<rect x="3" y="5" width="18" height="16" rx="4"/><path d="M7 3v4m10-4v4M3 10h18m-13 5 3 3 5-5"/>'),
   grid: svg('<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>'),
   users: svg('<path d="M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.2"/><path d="M22 20v-2a4 4 0 0 0-3-3.8"/><path d="M16.5 3.6a4 4 0 0 1 0 6.8"/>'),
   chart: svg('<path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/>'),
@@ -246,12 +249,12 @@ function renderShell() {
     </div>`;
 
   const nav = MENU.filter((m) => (!m.managerOnly || canManage) && (!m.clinicOnly || canViewClinic())).map((m) => {
-    if (m.disabled) return `<div class="nav-item disabled"><span class="ico">${ICON[m.icon]}</span><span class="txt">${m.label}</span><span style="font-size:11.5px;color:#5b616a">추후</span></div>`;
+    if (m.disabled) return `<div class="nav-item disabled"><span class="ico ico-${m.icon}">${ICON[m.icon]}</span><span class="txt">${m.label}</span><span style="font-size:11.5px;color:#5b616a">추후</span></div>`;
     if (!m.children) return navItem(m.id, m.label, m.icon, m.id === 'dashboard' && canManage ? S.pendingCount : 0);
     const open = S.openGroups.includes(m.label) || m.children.some(([id]) => id === S.page);
     return `
       <div class="nav-item ${open ? 'open' : ''}" data-group="${esc(m.label)}">
-        <span class="ico">${ICON[m.icon]}</span><span class="txt">${m.label}</span>${ICON.chev}
+        <span class="ico ico-${m.icon}">${ICON[m.icon]}</span><span class="txt">${m.label}</span>${ICON.chev}
       </div>
       ${open ? `<div class="nav-sub">${m.children.map(([id, label]) => navItem(id, label)).join('')}</div>` : ''}`;
   }).join('');
@@ -453,19 +456,19 @@ const PAGES = {
         <p class="sub-desc">직원은 개인 QR을 치과 스캔 기기에 보여 출퇴근을 기록합니다. 대표원장과 실장은 예외 상황을 수정합니다.</p>
         <div class="subcards g3">
           <div class="subcard">
-            <div class="t">초과근무 합계</div>
+            <div class="t"><span class="ico ico-clock" aria-hidden="true">${ICON.clock}</span>초과근무 합계</div>
             <div class="big"><b>${Math.floor(d.overtime.minutes / 60)}</b>시간 <b>${d.overtime.minutes % 60}</b>분</div>
             <div class="track"><i class="yellow" style="width:${pct(d.overtime.minutes, maxOt * Math.max(1, d.overtime.byUser.length))}%"></i></div>
             <div class="foot">확정·기록 <b>${d.overtime.count}건</b> 기준</div>
           </div>
           <div class="subcard">
-            <div class="t">지각 발생</div>
+            <div class="t"><span class="ico ico-alarm" aria-hidden="true">${ICON.alarm}</span>지각 발생</div>
             <div class="big"><b class="${d.late.count ? 'hi' : ''}">${num(d.late.count)}</b>회 <span style="color:#8a9099;font-size:14px">누적 ${d.late.minutes}분</span></div>
             <div class="track"><i class="red" style="width:${pct(d.late.count, 10)}%"></i></div>
             <div class="foot">예외 처리한 건은 집계에서 빠집니다</div>
           </div>
           ${S.me.role === 'owner' || S.me.role === 'director' ? '' : `<div class="subcard">
-            <div class="t">오늘 내 출퇴근</div>
+            <div class="t"><span class="ico ico-calendar" aria-hidden="true">${ICON.calendar}</span>오늘 내 출퇴근</div>
             <div class="big">출근 <b>${a && a.actual_in ? a.actual_in : '–'}</b> <span style="color:#d9dce1">|</span> 퇴근 <b>${a && a.actual_out ? a.actual_out : '–'}</b></div>
             ${a && a.late_minutes > 0 && !a.excused ? `<div class="foot"><span class="hi">${a.late_minutes}분 지각</span>으로 기록되었습니다</div>` : '<div class="foot">QR 스캔 시 지각 여부가 자동 계산됩니다</div>'}
             ${isDemoViewer() ? '' : `<button class="btn-y" id="ciBtn">${canManageClinic() ? '출퇴근 예외 기록' : '내 출퇴근 QR 보기'}</button>`}
