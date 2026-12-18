@@ -1,5 +1,23 @@
 'use strict';
 
+const themeKey = 'dental-hr-theme';
+let theme = 'light';
+try { theme = localStorage.getItem(themeKey) === 'dark' ? 'dark' : 'light'; } catch {}
+if (document.documentElement) document.documentElement.dataset.theme = theme;
+function themeButton() {
+  return `<button class="theme-toggle" id="themeToggle" type="button" role="switch" aria-label="다크 모드" aria-checked="${theme === 'dark'}"><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-track" aria-hidden="true"><span class="theme-thumb"></span></span><span class="theme-icon" aria-hidden="true">☾</span></button>`;
+}
+function bindThemeButton() {
+  const button = document.getElementById('themeToggle');
+  if (!button) return;
+  button.onclick = () => {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    if (document.documentElement) document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem(themeKey, theme); } catch {}
+    button.setAttribute('aria-checked', String(theme === 'dark'));
+  };
+}
+
 /* ============================== 공통 유틸 ============================== */
 
 const koreaDate = (date = new Date()) => {
@@ -96,6 +114,7 @@ function renderLogin(message = '') {
     <div class="login-wrap">
       <form class="login-card" id="loginForm">
         <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
+        ${themeButton()}
         <h1>닥터배치과 인사관리</h1>
         <p class="sub">직원 · 연차 · 출퇴근 관리</p>
         ${message ? `<p class="auth-message" role="status">${esc(message)}</p>` : ''}
@@ -109,6 +128,7 @@ function renderLogin(message = '') {
       </form>
     </div>`;
   $('#showSignup').onclick = renderSignup;
+  bindThemeButton();
   $('#findUsername').onclick = () => renderRecovery('username');
   $('#findPassword').onclick = () => renderRecovery('password');
   $('#loginForm').onsubmit = async (e) => {
@@ -135,6 +155,7 @@ function renderRecovery(kind) {
   $('#root').innerHTML = `
     <div class="login-wrap"><div class="login-card">
       <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
+      ${themeButton()}
       <h1>${username ? '아이디 찾기' : '비밀번호 찾기'}</h1>
       <p class="sub">본인 확인을 위해 실장 또는 대표원장에게 문의해 주세요.</p>
       <div class="login-hint">${username
@@ -144,6 +165,7 @@ function renderRecovery(kind) {
       <button class="auth-switch" id="backLogin" type="button">로그인으로 돌아가기</button>
     </div></div>`;
   $('#backLogin').onclick = () => renderLogin();
+  bindThemeButton();
 }
 
 function renderSignup() {
@@ -151,6 +173,7 @@ function renderSignup() {
     <div class="login-wrap">
       <form class="login-card" id="signupForm">
         <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
+        ${themeButton()}
         <h1>회원가입</h1>
         <p class="sub">신청 후 대표원장 또는 실장이 승인하면 로그인하고 출퇴근 QR을 받을 수 있습니다.</p>
         <label class="field"><span>이름</span><input name="name" autocomplete="name" minlength="2" maxlength="50" required /></label>
@@ -162,6 +185,7 @@ function renderSignup() {
       </form>
     </div>`;
   $('#backLogin').onclick = () => renderLogin();
+  bindThemeButton();
   $('#signupForm').onsubmit = async (e) => {
     e.preventDefault();
     const form = e.currentTarget;
@@ -185,12 +209,14 @@ function renderSignup() {
 function renderRequiredPasswordChange() {
   $('#root').innerHTML = `<div class="login-wrap"><form class="login-card" id="requiredPasswordForm">
     <img class="login-logo" src="/logo.png" alt="닥터배치과 로고" />
+    ${themeButton()}
     <h1>첫 비밀번호 변경</h1>
     <p class="sub">초기 비밀번호를 본인만 아는 새 비밀번호로 변경해야 관리 화면을 사용할 수 있습니다.</p>
     <label class="field"><span>새 비밀번호 (12자 이상)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required /></label>
     <label class="field"><span>새 비밀번호 확인</span><input name="confirm" type="password" autocomplete="new-password" minlength="12" required /></label>
     <button class="btn" type="submit" style="width:100%">변경하고 다시 로그인</button>
   </form></div>`;
+  bindThemeButton();
   $('#requiredPasswordForm').onsubmit = async (event) => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget));
@@ -275,6 +301,7 @@ function renderShell() {
         <div class="topbar">
           <div class="breadcrumb">인사관리 <span aria-hidden="true">›</span> <span id="breadcrumbPage"></span></div>
           <div class="userbox">
+            ${themeButton()}
             <div class="avatar">${esc(S.me.name.slice(-2))}</div>
             <b>${esc(S.me.name)}</b>
             <span class="role-chip">${ROLE_NAME[S.me.role]}</span>
@@ -313,6 +340,7 @@ function renderShell() {
     }
   }
   $('#logoutBtn').onclick = async () => { try { await api('POST', '/api/logout'); } catch {} logoutLocal(); };
+  bindThemeButton();
   if ($('#fabBtn')) $('#fabBtn').onclick = openAttendanceAction;
   renderNotice();
 }
